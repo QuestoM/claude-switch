@@ -211,6 +211,7 @@ function createReconciler({ getActiveIntent } = {}) {
       v.activeId = other.id;
       other.credentials = liveBlob;
       other.lastCapturedAt = now;
+      other.lastActivatedAt = now;
       vault.save(v);
       log(`reconcile: followed a manual switch to account "${other.id}".`);
       return { action: 'followed-manual-switch' };
@@ -231,6 +232,7 @@ function createReconciler({ getActiveIntent } = {}) {
         source: 'token',
       },
       lastCapturedAt: now,
+      lastActivatedAt: now,
       exhaustedUntil: null,
     });
     v.activeId = label;

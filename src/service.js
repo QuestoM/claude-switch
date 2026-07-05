@@ -84,6 +84,49 @@ function readSamples(dir) {
   return out;
 }
 
+// pid -> { at, startMs }; short cache so we do not shell out to `ps` per tick.
+const startCache = new Map();
+
+/**
+ * Approximate start time (epoch ms) of a process via `ps -o etime=`.
+ * Formats: mm:ss, hh:mm:ss, dd-hh:mm:ss. Null when unknown or the pid is gone.
+ */
+function processStartMs(pid, now = nowMs()) {
+  if (!pid) return null;
+  const hit = startCache.get(pid);
+  if (hit && now - hit.at < 30000) return hit.startMs;
+  let startMs = null;
+  const r = run('ps', ['-o', 'etime=', '-p', String(pid)]);
+  if (r.status === 0) {
+    const m = String(r.stdout).trim().match(/^(?:(\d+)-)?(?:(\d+):)?(\d+):(\d+)$/);
+    if (m) {
+      const [, dd, hh, mm, ss] = m;
+      const elapsedMs =
+        ((Number(dd || 0) * 24 + Number(hh || 0)) * 3600 + Number(mm) * 60 + Number(ss)) * 1000;
+      startMs = now - elapsedMs;
+    }
+  }
+  startCache.set(pid, { at: now, startMs });
+  if (startCache.size > 64) startCache.delete(startCache.keys().next().value);
+  return startMs;
+}
+
+/**
+ * Sessions launched before the active account was activated still report the
+ * PREVIOUS login's rate windows, and acting on those cross-attributes one
+ * account's exhaustion to another. Keep only samples whose reporting process
+ * started after the activation floor (small slack for clock fuzz).
+ */
+function samplesForActiveAccount(samples, activatedAtMs, now = nowMs()) {
+  const floor = (activatedAtMs || 0) - 5000;
+  return (samples || []).filter((s) => {
+    if (!s || !s.ppid) return true; // no process info: cannot attribute, keep
+    const born = processStartMs(s.ppid, now);
+    if (born == null) return true; // unknown start time: keep
+    return born >= floor;
+  });
+}
+
 /** Remove every file in `dir` (used to drop stale samples after a swap). */
 function clearDir(dir) {
   let names;
@@ -142,10 +185,15 @@ async function tickOnce(st, reconciler, c) {
   const fresh = freshSamples(readSamples(cfg.rateDir), now, c, st.lastSwapAt);
   if (fresh.length === 0) return;
 
-  // Every live session shares one login, so any exhausted sample describes the
-  // currently-active account.
+  const v = vault.load();
+  const active = vault.activeAccount(v);
+  if (!active) return;
+
+  // Only sessions born after this account became active describe ITS windows.
+  const attributable = samplesForActiveAccount(fresh, active.lastActivatedAt || 0, now);
+
   let evalr = null;
-  for (const s of fresh) {
+  for (const s of attributable) {
     const e = detect.evaluateRateState(s);
     if (e.exhausted) {
       evalr = e;
@@ -154,25 +202,24 @@ async function tickOnce(st, reconciler, c) {
   }
   if (!evalr) return;
 
-  const v = vault.load();
-  const active = vault.activeAccount(v);
-  if (!active) {
-    logBoth('watch: exhausted signal but no active account is known; skipping.');
-    return;
-  }
-  active.exhaustedUntil = evalr.resetsAtMs || now + c.fallbackWindowMs;
+  const newUntil = evalr.resetsAtMs || now + c.fallbackWindowMs;
+  // Log the hit once per window, not on every poll while it persists.
+  const changed = Math.abs((active.exhaustedUntil || 0) - newUntil) > 60000;
+  active.exhaustedUntil = newUntil;
   vault.save(v);
-  const label =
-    evalr.reason === 'seven_day'
-      ? 'weekly limit'
-      : evalr.reason === 'five_hour'
-        ? '5h limit'
-        : `${evalr.reason} limit`;
-  logBoth(
-    `watch: active "${active.id}" hit ${label} (used ${evalr.blockingPct}%). Frees ${fmtWhen(
-      active.exhaustedUntil
-    )}.`
-  );
+  if (changed) {
+    const label =
+      evalr.reason === 'seven_day'
+        ? 'weekly limit'
+        : evalr.reason === 'five_hour'
+          ? '5h limit'
+          : `${evalr.reason} limit`;
+    logBoth(
+      `watch: active "${active.id}" hit ${label} (used ${evalr.blockingPct}%). Frees ${fmtWhen(
+        active.exhaustedUntil
+      )}.`
+    );
+  }
 
   const next = vault.pickNext(v, { excludeId: active.id });
   if (!next) {
