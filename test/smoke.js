@@ -200,6 +200,123 @@ function ok(name) {
   ok('notify.escapeAppleScript escapes quotes and backslashes');
 })();
 
-// --- cleanup ---------------------------------------------------------------
-fs.rmSync(tmp, { recursive: true, force: true });
-process.stdout.write(`\nAll ${passed} checks passed.\n`);
+// --- view mode cycling -------------------------------------------------------
+(function viewTests() {
+  const view = require('../src/view');
+  assert(view.readMode() === 'detail', 'default mode is detail');
+  assert(view.cycleMode() === 'full', 'detail cycles to full');
+  assert(view.cycleMode() === 'compact', 'full cycles to compact');
+  assert(view.cycleMode() === 'detail', 'compact cycles back to detail');
+  assert(view.setMode('compact') === 'compact', 'setMode pins a mode');
+  let threw = false;
+  try {
+    view.setMode('bogus');
+  } catch (_) {
+    threw = true;
+  }
+  assert(threw, 'setMode rejects unknown modes');
+  view.setMode('detail');
+  ok('view mode cycles compact→detail→full and persists');
+})();
+
+// --- statusline rendering ----------------------------------------------------
+(function renderTests() {
+  const statusline = require('../src/statusline');
+  const now = Date.UTC(2026, 0, 1, 12, 0, 0);
+  const parsed = {
+    model: { display_name: 'Opus 4.8' },
+    context_window: { used_percentage: 34.4 },
+    rate_limits: {
+      five_hour: { used_percentage: 8.2, resets_at: (now + 2 * 3600_000) / 1000 },
+      seven_day: { used_percentage: 41.0, resets_at: (now + 3 * 86400_000) / 1000 },
+    },
+  };
+  const baseCtx = {
+    url: 'http://127.0.0.1:1/t/tok',
+    activeId: 'work',
+    accounts: [
+      { id: 'work', active: true, available: true, exhaustedUntil: null },
+      { id: 'personal', active: false, available: false, exhaustedUntil: now + 3600_000 },
+    ],
+    watcher: 'running',
+    now,
+  };
+
+  const compact = statusline.render(parsed, { ...baseCtx, mode: 'compact' }, null);
+  assert(!compact.includes('\n'), 'compact is a single line');
+  assert(compact.includes('Opus 4.8') && compact.includes('work'), 'compact: model + account');
+  assert(compact.includes('5h 8%') && compact.includes('7d 41%'), 'compact: both windows');
+  assert(compact.includes(']8;;http://127.0.0.1:1/t/tok'), 'compact: OSC 8 link');
+  ok('render compact: one linked line with both windows');
+
+  const detail = statusline.render(parsed, { ...baseCtx, mode: 'detail' }, null);
+  const dLines = detail.split('\n');
+  assert(dLines.length === 3, 'detail is three lines');
+  assert(/5h [▮▯]{8} 8% · resets \d\d:\d\d/.test(detail), 'detail: 5h bar + clock');
+  assert(/7d [▮▯]{8} 41% · resets \w{3} \d\d:\d\d/.test(detail), 'detail: 7d bar + weekday');
+  ok('render detail: bars, percentages, exact reset times');
+
+  const full = statusline.render(parsed, { ...baseCtx, mode: 'full' }, null);
+  assert(full.includes('ctx 34%'), 'full: context usage on header');
+  assert(full.includes('➤work ✓'), 'full: active available account');
+  assert(/personal ✗ frees \d\d:\d\d/.test(full), 'full: exhausted account with free time');
+  assert(full.includes('watcher: running'), 'full: watcher state');
+  ok('render full: accounts, watcher, context');
+
+  const chained = statusline.render(parsed, { ...baseCtx, mode: 'detail' }, 'MY OLD LINE');
+  const cLines = chained.split('\n');
+  assert(cLines[0].includes('MY OLD LINE'), 'chained: prior statusline stays first');
+  assert(cLines[0].includes(']8;;'), 'chained: first line carries the link');
+  assert(chained.includes('Opus 4.8'), 'chained: our header still renders');
+  ok('render chained: prior statusline on top, ours beneath');
+
+  const noRate = statusline.render({ model: { id: 'claude-opus-4-8' } }, { ...baseCtx, mode: 'detail', accounts: [], url: null }, null);
+  assert(noRate.split('\n').length === 1 && noRate.includes('claude-opus-4-8'), 'missing rate data degrades to header only');
+  ok('render degrades safely without rate data / server / accounts');
+
+  const barfn = statusline.bar;
+  assert(barfn(0) === '▯▯▯▯▯▯▯▯' && barfn(100) === '▮▮▮▮▮▮▮▮', 'bar bounds');
+  assert(barfn(41).length === 8, 'bar is always 8 cells');
+  ok('usage bar renders within bounds');
+})();
+
+// --- click server round-trip -------------------------------------------------
+(async function clickServerTest() {
+  const http = require('http');
+  const clickserver = require('../src/clickserver');
+  const view = require('../src/view');
+  view.setMode('detail');
+
+  const server = clickserver.createServer('sekret');
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const port = server.address().port;
+  const get = (p) =>
+    new Promise((resolve, reject) => {
+      http
+        .get(`http://127.0.0.1:${port}${p}`, (res) => {
+          let body = '';
+          res.on('data', (d) => (body += d));
+          res.on('end', () => resolve({ status: res.statusCode, body }));
+        })
+        .on('error', reject);
+    });
+
+  const hit = await get('/t/sekret');
+  assert(hit.status === 200 && hit.body.includes('full'), 'valid token cycles the mode');
+  assert(view.readMode() === 'full', 'mode advanced on disk');
+
+  const miss = await get('/t/wrong');
+  assert(miss.status === 404, 'wrong token is rejected');
+  assert(view.readMode() === 'full', 'rejected request does not change the mode');
+
+  server.close();
+  view.setMode('detail');
+  ok('click server: token-gated toggle round-trip over HTTP');
+
+  // --- cleanup (after the only async test) -----------------------------------
+  fs.rmSync(tmp, { recursive: true, force: true });
+  process.stdout.write(`\nAll ${passed} checks passed.\n`);
+})().catch((e) => {
+  process.stderr.write(`FAIL: ${e && e.stack ? e.stack : e}\n`);
+  process.exit(1);
+});

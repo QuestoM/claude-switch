@@ -120,6 +120,8 @@ function help() {
       `  claude-switch service status    watcher state + recent log lines\n` +
       `  claude-switch service uninstall remove the launchd watcher\n` +
       `  claude-switch statusline-status statusLine relay install state\n` +
+      `  claude-switch sl [mode]         cycle/set statusline view (compact|detail|full);\n` +
+      `                                  clicking the statusline does the same\n` +
       `  claude-switch help\n\n` +
       `Setup (once per account):\n` +
       `  claude              # log in via browser as account 1\n` +
@@ -172,6 +174,16 @@ function main() {
     }
     case 'statusline':
       return statusline.runRelay();
+    case 'sl':
+    case 'view': {
+      const view = require('../src/view');
+      const mode = positional[1] ? view.setMode(positional[1]) : view.cycleMode();
+      return process.stdout.write(`statusline view: ${mode}\n`);
+    }
+    case 'click-server': {
+      // Internal: detached loopback server behind the statusline's OSC 8 link.
+      return require('../src/clickserver').serve();
+    }
     case 'statusline-install':
       statusline.install();
       return process.stdout.write('statusLine relay installed.\n');

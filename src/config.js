@@ -70,6 +70,10 @@ const rateFile = path.join(switchHome, 'ratelimit.json');
 const rateDir = path.join(switchHome, 'rate');
 const userConfigFile = path.join(switchHome, 'config.json');
 const logFile = path.join(switchHome, 'switch.log');
+// Statusline view mode (compact | detail | full), toggled by click or `sl`.
+const viewFile = path.join(switchHome, 'view.json');
+// Click-server rendezvous: { pid, port, token } of the live toggle endpoint.
+const clickFile = path.join(switchHome, 'click.json');
 
 // Single-runner lock so a second `run` cannot fight the first over the login.
 const runLockFile = path.join(switchHome, 'run.lock');
@@ -182,6 +186,8 @@ module.exports = {
   serviceLogFile,
   userConfigFile,
   logFile,
+  viewFile,
+  clickFile,
   DEFAULTS,
   config,
 };

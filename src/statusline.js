@@ -1,14 +1,21 @@
 'use strict';
 
 /**
- * statusLine relay + installer.
+ * statusLine relay + installer + renderer.
  *
  * Claude Code invokes a configured `statusLine` command once per render and
- * feeds it a JSON object on stdin that includes `rate_limits.five_hour` with
- * `used_percentage` and `resets_at`. We relay that: write the rate-limit state
- * to ~/.claude-switch/ratelimit.json (which the runner watches), then either
- * chain to the user's previous statusLine command or print a minimal default
- * line so the user still sees a status bar.
+ * feeds it a JSON object on stdin that includes `rate_limits.five_hour` /
+ * `.seven_day` with `used_percentage` and `resets_at`. We relay that: write
+ * the rate-limit state to a per-session file under ~/.claude-switch/rate/
+ * (which the runner/watcher read), then render a status line.
+ *
+ * Rendering has three view modes (compact | detail | full — see view.js),
+ * cycled by clicking the line: the text is wrapped in an OSC 8 hyperlink to a
+ * loopback click server (clickserver.js) that advances the mode. Claude Code
+ * re-runs us every `refreshInterval` seconds, so the new mode shows within ~2s.
+ *
+ * If the user had their own statusLine before install, we chain to it: its
+ * output stays as the first line(s), our extra detail lines render beneath.
  *
  * Install/uninstall patch ~/.claude/settings.json reversibly (the previous
  * value is backed up in the vault and restored on `run` exit / uninstall).
@@ -27,9 +34,12 @@ const {
   nowMs,
 } = require('./util');
 const vault = require('./vault');
+const view = require('./view');
+const clickserver = require('./clickserver');
 
 const PRUNE_MIN_INTERVAL_MS = 60 * 1000; // prune at most once a minute
 const SAMPLE_MAX_AGE_MS = 10 * 60 * 1000; // delete samples older than 10 minutes
+const REFRESH_INTERVAL_SEC = 2; // re-render cadence so clicks show fast
 
 const BIN = path.resolve(__dirname, '..', 'bin', 'claude-switch.js');
 
@@ -57,7 +67,12 @@ function install() {
   updateJsonPreserving(
     cfg.settingsFile,
     (obj) => {
-      obj.statusLine = { type: 'command', command: relayCommand(), padding: 0 };
+      obj.statusLine = {
+        type: 'command',
+        command: relayCommand(),
+        padding: 0,
+        refreshInterval: REFRESH_INTERVAL_SEC,
+      };
       return obj;
     },
     { createIfMissing: true }
@@ -91,7 +106,7 @@ function status() {
 }
 
 /**
- * The relay itself. Reads all of stdin, writes rate state, chains/print.
+ * The relay itself. Reads all of stdin, writes rate state, renders.
  * MUST NOT throw — a crashing statusLine command clutters the TUI.
  */
 function runRelay() {
@@ -127,19 +142,26 @@ function runRelay() {
       /* never block the status line on our bookkeeping */
     }
 
-    // 2. Chain to the user's prior statusLine, or print a default.
+    // 2. Chain to the user's prior statusLine if any, then render our lines.
+    let chained = null;
     try {
       const v = vault.load();
       const backup = v.installedStatusLine && v.installedStatusLine.backup;
       if (backup && typeof backup.command === 'string' && backup.command) {
         const r = run(process.env.SHELL || '/bin/sh', ['-c', backup.command], input);
-        process.stdout.write(r.stdout || defaultLine(parsed));
-        return;
+        chained = (r.stdout || '').replace(/\n+$/, '') || null;
       }
     } catch (_) {
-      /* fall through to default */
+      /* fall through to our own render */
     }
-    process.stdout.write(defaultLine(parsed));
+
+    let out;
+    try {
+      out = render(parsed, buildContext(), chained);
+    } catch (_) {
+      out = chained || defaultLine(parsed);
+    }
+    process.stdout.write(out);
   });
 }
 
@@ -179,18 +201,172 @@ function pruneSamples() {
   }
 }
 
-/** Minimal status line when the user had none: model + 5h usage. */
+// --- rendering ---------------------------------------------------------------
+
+/**
+ * Everything render() needs beyond the stdin JSON. Each piece is best-effort:
+ * a failure yields nulls and render degrades to what it has.
+ */
+function buildContext() {
+  const ctx = {
+    mode: view.DEFAULT_MODE,
+    url: null,
+    activeId: null,
+    accounts: [],
+    watcher: null,
+    now: nowMs(),
+  };
+  try {
+    ctx.mode = view.readMode();
+  } catch (_) {}
+  try {
+    ctx.url = clickserver.toggleUrl();
+  } catch (_) {}
+  try {
+    const v = vault.load();
+    ctx.activeId = v.activeId || null;
+    ctx.accounts = v.accounts.map((a) => ({
+      id: a.id,
+      active: a.id === v.activeId,
+      available: vault.isAvailable(a, ctx.now),
+      exhaustedUntil: a.exhaustedUntil,
+    }));
+  } catch (_) {}
+  if (ctx.mode === 'full') {
+    try {
+      ctx.watcher = watcherState();
+    } catch (_) {}
+  }
+  return ctx;
+}
+
+/** launchd watcher state for the full view: 'running' | 'loaded' | 'off'. */
+function watcherState() {
+  if (process.platform !== 'darwin') return null;
+  const r = run('launchctl', ['print', `gui/${process.getuid()}/com.claude-switch.watch`]);
+  if (r.status !== 0) return 'off';
+  return /pid\s*=\s*\d+/.test(r.stdout) ? 'running' : 'loaded';
+}
+
+/** Wrap text in an OSC 8 hyperlink (clickable in the Claude Code TUI). */
+function osc8(text, url) {
+  if (!url) return text;
+  return `\u001b]8;;${url}\u0007${text}\u001b]8;;\u0007`;
+}
+
+/** 8-cell usage bar: bar(41) → '▮▮▮▯▯▯▯▯' */
+function bar(pct) {
+  const cells = 8;
+  const filled = Math.max(0, Math.min(cells, Math.round((pct / 100) * cells)));
+  return '▮'.repeat(filled) + '▯'.repeat(cells - filled);
+}
+
+const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+
+/** Reset clock: 'HH:MM' if within 24h of now, else 'Tue HH:MM'. */
+function fmtReset(epochSec, now) {
+  if (typeof epochSec !== 'number') return null;
+  const ms = Math.round(epochSec * 1000);
+  const d = new Date(ms);
+  const hhmm = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+  return ms - now < 24 * 3600 * 1000 ? hhmm : `${DAYS[d.getDay()]} ${hhmm}`;
+}
+
+function windowInfo(parsed, key) {
+  const w = parsed && parsed.rate_limits && parsed.rate_limits[key];
+  if (!w || typeof w.used_percentage !== 'number') return null;
+  return { pct: Math.round(w.used_percentage), resetsAt: w.resets_at };
+}
+
+function modelName(parsed) {
+  return (parsed && parsed.model && (parsed.model.display_name || parsed.model.id)) || 'claude';
+}
+
+/**
+ * Render the status line(s) for the current view mode. Pure given its inputs
+ * (parsed stdin JSON, context, optional chained prior-statusline output);
+ * exported for tests. Returns text without a trailing newline.
+ */
+function render(parsed, ctx, chained) {
+  const fh = windowInfo(parsed, 'five_hour');
+  const sd = windowInfo(parsed, 'seven_day');
+  const account = ctx.activeId ? ` · ${ctx.activeId}` : '';
+
+  let header;
+  if (ctx.mode === 'compact') {
+    const fhTxt = fh ? ` · 5h ${fh.pct}%` : '';
+    const sdTxt = sd ? ` · 7d ${sd.pct}%` : '';
+    header = `⏻ ${modelName(parsed)}${account}${fhTxt}${sdTxt}`;
+  } else {
+    const cw = parsed && parsed.context_window;
+    const ctxTxt =
+      ctx.mode === 'full' && cw && typeof cw.used_percentage === 'number'
+        ? ` · ctx ${Math.round(cw.used_percentage)}%`
+        : '';
+    header = `⏻ ${modelName(parsed)}${account}${ctxTxt}`;
+  }
+
+  const lines = [];
+  if (chained) {
+    // The user's own statusline stays on top; our header only adds value when
+    // it carries data of its own (compact percentages / full ctx), so keep it.
+    const chainLines = chained.split('\n');
+    chainLines[0] = osc8(chainLines[0], ctx.url);
+    lines.push(...chainLines, header);
+  } else {
+    lines.push(osc8(header, ctx.url));
+  }
+
+  if (ctx.mode !== 'compact') {
+    if (fh) {
+      const reset = fmtReset(fh.resetsAt, ctx.now);
+      lines.push(`5h ${bar(fh.pct)} ${fh.pct}%${reset ? ` · resets ${reset}` : ''}`);
+    }
+    if (sd) {
+      const reset = fmtReset(sd.resetsAt, ctx.now);
+      lines.push(`7d ${bar(sd.pct)} ${sd.pct}%${reset ? ` · resets ${reset}` : ''}`);
+    }
+  }
+
+  if (ctx.mode === 'full') {
+    if (ctx.accounts.length) {
+      const parts = ctx.accounts.map((a) => {
+        const mark = a.active ? '➤' : ' ';
+        if (a.available) return `${mark}${a.id} ✓`;
+        const frees = fmtReset(a.exhaustedUntil / 1000, ctx.now);
+        return `${mark}${a.id} ✗ frees ${frees || '?'}`;
+      });
+      lines.push(parts.join(' · ').replace(/\s+·/g, ' ·').trim());
+    }
+    if (ctx.watcher) lines.push(`watcher: ${ctx.watcher}`);
+  }
+
+  return lines.join('\n');
+}
+
+/** Last-resort single line when rendering itself fails. */
 function defaultLine(parsed) {
   try {
-    const model =
-      (parsed && parsed.model && (parsed.model.display_name || parsed.model.id)) || 'claude';
     const fh = parsed && parsed.rate_limits && parsed.rate_limits.five_hour;
     const pct =
       fh && typeof fh.used_percentage === 'number' ? ` · 5h ${Math.round(fh.used_percentage)}%` : '';
-    return `⏻ ${model}${pct}`;
+    return `⏻ ${modelName(parsed)}${pct}`;
   } catch (_) {
     return 'claude-switch';
   }
 }
 
-module.exports = { install, uninstall, status, runRelay, relayCommand, isOurs };
+module.exports = {
+  install,
+  uninstall,
+  status,
+  runRelay,
+  relayCommand,
+  isOurs,
+  // exported for tests
+  render,
+  bar,
+  fmtReset,
+  osc8,
+  REFRESH_INTERVAL_SEC,
+};

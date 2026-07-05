@@ -110,6 +110,23 @@ claude-switch statusline-uninstall   # remove ours / restore your previous statu
 
 By design this means all sessions report their rate-limit numbers into `~/.claude-switch/rate/` (one small file per session). The relay chains to whatever status line you already had, so your status bar looks the same. To remove it manually, run `statusline-uninstall` (it restores your prior setting) or delete the `statusLine` entry from `~/.claude/settings.json`.
 
+### Clickable rich status line
+
+The rendered status line has three view modes, cycled by **clicking it** in the
+Claude Code TUI (the text is an OSC 8 hyperlink; Claude Code handles the click):
+
+- `compact` — `⏻ Opus 4.8 · work · 5h 8% · 7d 41%`
+- `detail` (default) — adds one line per rate window with a usage bar and the
+  exact reset time: `5h ▮▯▯▯▯▯▯▯ 8% · resets 14:30`
+- `full` — adds context-window usage, every vault account with its
+  availability/free time, and the watcher state
+
+The click is served by a tiny loopback-only HTTP endpoint (`127.0.0.1`, random
+port, random token — spawned on demand, nothing listens externally). The mode
+persists in `~/.claude-switch/view.json`. No mouse? `claude-switch sl` cycles
+the mode, `claude-switch sl full` pins one. If you chained a prior status line,
+it stays on top and the rich lines render beneath it.
+
 ## Resume message on swap
 
 Right after a swap, live interactive `claude` sessions can be left sitting on a rate-limit error banner. When `notifyOnSwap` is on (the default), claude-switch types a short English resume message into each live session so it continues on the freshly-swapped account instead of waiting on the banner.
@@ -201,7 +218,9 @@ src/creds.js           read/write ACTIVE creds (Keychain / file) + identity, ver
 src/vault.js           account registry + scheduler (pickNext / soonestFree)
 src/swap.js            capture-active + apply-account (the atomic swap)
 src/detect.js          rate-state evaluation (primary) + text fallback parsing
-src/statusline.js      statusLine relay + reversible settings.json install
+src/statusline.js      statusLine relay + renderer + reversible settings.json install
+src/view.js            statusline view-mode state (compact | detail | full)
+src/clickserver.js     loopback click endpoint that cycles the view mode
 src/runner.js          the unattended run loop
 src/service.js         headless watch loop + launchd user-agent management
 src/notify.js          best-effort resume message into live sessions (tmux/iTerm2/Terminal)
