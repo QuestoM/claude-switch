@@ -34,7 +34,7 @@ function relayCommand() {
 }
 
 function isOurs(sl) {
-  return sl && typeof sl.command === 'string' && sl.command.includes('claude-switch.js');
+  return !!(sl && typeof sl.command === 'string' && sl.command.includes('claude-switch.js'));
 }
 
 /** Install our relay into settings.json, backing up any prior statusLine. */
