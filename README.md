@@ -82,6 +82,50 @@ claude-switch run -- --continue
 
 `run` launches `claude` inside the real terminal (the TUI works normally). When the active account's 5-hour window fills up, claude-switch records its reset time, picks the next **available** account, swaps the credentials, and relaunches `claude`. It restores your original `statusLine` on exit.
 
+**Resume on relaunch.** After a swap, `run` relaunches `claude` with the same arguments you passed. Add `-- --continue` (see above) so the new account picks the conversation back up instead of starting cold.
+
+## Watch service (hands-free, no wrapper)
+
+`run` wraps a single `claude`. If you would rather have swaps happen in the background for **every** session on the machine (including ones you started directly, not through `run`), install the watch service:
+
+```bash
+claude-switch service install     # installs a per-user launchd agent, starts it now
+claude-switch service status      # is it loaded? shows pid + the last few log lines
+claude-switch service uninstall   # stops it and removes the agent
+```
+
+The watcher is a headless monitor: it never launches its own `claude`. It reads the per-session rate samples the status line relay writes, and when any live session reports its window exhausted it marks the active account, picks an available one, and swaps the shared keychain login. It logs to `~/.claude-switch/service.log`. While a wrapped `run` is active, the watcher stands down so the two never fight over the login.
+
+The service is a standard launchd **user agent** at `~/Library/LaunchAgents/com.claude-switch.watch.plist`, so it starts at login and is restarted if it exits.
+
+## Global status line relay
+
+For the watch service (and for swaps to react to sessions you did not start through `run`), the status line relay needs to be installed globally so **every** session feeds its rate samples:
+
+```bash
+claude-switch statusline-install     # add the relay to ~/.claude/settings.json
+claude-switch statusline-status      # confirm it is installed
+claude-switch statusline-uninstall   # remove ours / restore your previous status line
+```
+
+By design this means all sessions report their rate-limit numbers into `~/.claude-switch/rate/` (one small file per session). The relay chains to whatever status line you already had, so your status bar looks the same. To remove it manually, run `statusline-uninstall` (it restores your prior setting) or delete the `statusLine` entry from `~/.claude/settings.json`.
+
+## Resume message on swap
+
+Right after a swap, live interactive `claude` sessions can be left sitting on a rate-limit error banner. When `notifyOnSwap` is on (the default), claude-switch types a short English resume message into each live session so it continues on the freshly-swapped account instead of waiting on the banner.
+
+Delivery is best-effort and covers three terminals, tried in order per session:
+
+- **tmux** (types the message into the matching pane and presses Enter).
+- **iTerm2** (writes the message to the session whose tty matches).
+- **Terminal.app** (runs the message in the matching tab, best-effort).
+
+Only live interactive sessions are targeted; background helpers and one-shot invocations are skipped, and no token or secret value is ever read or typed. Customize the wording with `notifyMessage` (background sessions) and `childResumeMessage` (a wrapped `run` child) in your config, or set `notifyOnSwap` to `false` to turn it off.
+
+## Reconciler
+
+Many sessions share **one** keychain login, so when several run at once their views of the active account can drift. A reconciler runs on a self-throttled interval (both inside `run` and inside the watch service) to keep the live keychain login converged with the vault's active account. If a fresh, valid login appears in the keychain (you logged in again), it is adopted into the vault automatically rather than fought (`autoAdoptNewLogins`).
+
 ## Other commands
 
 ```bash
@@ -143,6 +187,9 @@ Set `CLAUDE_CONFIG_DIR` if your Claude Code config dir isn't `~/.claude` — the
 - **The statusLine schema is likewise internal.** If Claude Code stops feeding `rate_limits`, the runner falls back to text scraping; keep `limitPatterns` current (near-misses are logged to `~/.claude-switch/switch.log`).
 - **Swapping mid-session restarts `claude`.** Use `claude-switch run -- --continue` to resume the conversation on the new account.
 - **Linux/Windows** store the active credential as a `0600` file (Claude Code's own format) — keep disk encryption on.
+- **There is one shared keychain login slot.** Every `claude` session on the machine reads the same stored login, so a swap affects **all** live sessions at once, not just one. That is why the resume message is typed into every live session, and why the reconciler keeps them converged.
+- **The vault holds long-lived refresh tokens.** Keep **FileVault** on; a rotated refresh token is re-captured before a swap so it is never lost.
+- **The resume notifier types into your terminals.** It only ever types the plain English resume message (never a token) into live interactive `claude` sessions, and support is best-effort per terminal (tmux, iTerm2, Terminal.app).
 
 ## Files
 
@@ -156,7 +203,9 @@ src/swap.js            capture-active + apply-account (the atomic swap)
 src/detect.js          rate-state evaluation (primary) + text fallback parsing
 src/statusline.js      statusLine relay + reversible settings.json install
 src/runner.js          the unattended run loop
-test/smoke.js          isolated tests (scheduler, detect, keychain round-trip)
+src/service.js         headless watch loop + launchd user-agent management
+src/notify.js          best-effort resume message into live sessions (tmux/iTerm2/Terminal)
+test/smoke.js          isolated tests (scheduler, detect, keychain, samples, plist, notify)
 ```
 
 ## Development

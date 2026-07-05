@@ -38,6 +38,35 @@ function captureActive(v, { silent = false } = {}) {
 }
 
 /**
+ * Like captureActive, but for callers that can await: after snapshotting the
+ * live blob it refreshes the active account's identity from the live profile
+ * endpoint (falling back to the identity file). Only overwrites the stored
+ * identity when buildIdentity returns something; otherwise leaves it as-is.
+ * Returns true if a blob was captured.
+ */
+async function captureActiveWithIdentity(v, { silent = false } = {}) {
+  const active = vault.activeAccount(v);
+  if (!active) {
+    if (!silent) log('captureActiveWithIdentity: no active account in vault; skipping.');
+    return false;
+  }
+  let blob;
+  try {
+    blob = creds.readActive();
+  } catch (e) {
+    log(`captureActiveWithIdentity: could not read live creds: ${e.message}`);
+    return false;
+  }
+  creds.parseAndValidate(blob);
+  active.credentials = blob;
+  const identity = await creds.buildIdentity(blob);
+  if (identity) active.identity = identity;
+  active.lastCapturedAt = nowMs();
+  vault.save(v);
+  return true;
+}
+
+/**
  * Switch the live login to stored account `id`.
  * Steps (per brief §3.3):
  *   1. capture the outgoing account's freshest blob first,
@@ -71,4 +100,4 @@ function applyAccount(v, id) {
   return target;
 }
 
-module.exports = { captureActive, applyAccount };
+module.exports = { captureActive, captureActiveWithIdentity, applyAccount };

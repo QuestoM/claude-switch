@@ -26,7 +26,12 @@ const claudeConfigDir =
 
 // macOS: credentials live in the login Keychain as a generic-password item.
 //   service = 'Claude Code-credentials', account = $USER (fallback os user).
-const KEYCHAIN_SERVICE = 'Claude Code-credentials';
+// The service name is overridable so tests can target a throwaway item and
+// never touch the real login.
+const KEYCHAIN_SERVICE =
+  (process.env.CLAUDE_SWITCH_KEYCHAIN_SERVICE &&
+    process.env.CLAUDE_SWITCH_KEYCHAIN_SERVICE.trim()) ||
+  'Claude Code-credentials';
 const keychainAccount =
   (process.env.USER && process.env.USER.trim()) || os.userInfo().username;
 
@@ -35,7 +40,11 @@ const credentialsFile = path.join(claudeConfigDir, '.credentials.json');
 
 // The signed-in account identity (email / UUID) drives what the UI displays.
 // Lives at ~/.claude.json (top-level), regardless of CLAUDE_CONFIG_DIR.
-const identityFile = path.join(home, '.claude.json');
+// Overridable so tests can point at a throwaway file.
+const identityFile =
+  (process.env.CLAUDE_SWITCH_IDENTITY_FILE &&
+    process.env.CLAUDE_SWITCH_IDENTITY_FILE.trim()) ||
+  path.join(home, '.claude.json');
 
 // Claude Code settings (we install our statusLine relay here, reversibly).
 const settingsFile = path.join(claudeConfigDir, 'settings.json');
@@ -53,9 +62,21 @@ const switchHome =
     : path.join(home, '.claude-switch');
 
 const vaultFile = path.join(switchHome, 'vault.json');
-const rateFile = path.join(switchHome, 'ratelimit.json'); // written by the statusLine relay
+// Legacy single-file relay target. Nothing writes it anymore; kept for one
+// release so the runner can clean it up on startup.
+const rateFile = path.join(switchHome, 'ratelimit.json');
+// Per-session rate samples now land here, one file per Claude Code session, so
+// concurrent sessions never overwrite each other's numbers.
+const rateDir = path.join(switchHome, 'rate');
 const userConfigFile = path.join(switchHome, 'config.json');
 const logFile = path.join(switchHome, 'switch.log');
+
+// Single-runner lock so a second `run` cannot fight the first over the login.
+const runLockFile = path.join(switchHome, 'run.lock');
+// Reserved for a future background watcher.
+const watchLockFile = path.join(switchHome, 'watch.lock');
+// Where a detached/service run appends its own log.
+const serviceLogFile = path.join(switchHome, 'service.log');
 
 // --- Tunable defaults (override via ~/.claude-switch/config.json) -----------
 
@@ -81,6 +102,27 @@ const DEFAULTS = {
   // After a swap, ignore rate signals for this long (prevents thrash while the
   // new account's first status update arrives).
   swapDebounceMs: 20000,
+
+  // After a swap, tell the user (and the resumed child) that an interruption
+  // happened so they can pick up where they left off.
+  notifyOnSwap: true,
+  notifyMessage:
+    'You may have been interrupted by an account switch. Please resume and continue where you left off.',
+  childResumeMessage:
+    'You were interrupted by an account switch. Please resume and continue where you left off.',
+
+  // How often the credential reconciler runs (it self-throttles to this).
+  reconcileIntervalMs: 15000,
+
+  // Never call the profile endpoint for the same token more often than this.
+  profileCheckMinIntervalMs: 30000,
+
+  // If a foreign but valid login appears in the keychain, adopt it into the
+  // vault automatically instead of fighting it.
+  autoAdoptNewLogins: true,
+
+  // A rate sample older than this is treated as stale and ignored.
+  sampleFreshMs: 30000,
 
   // If a reset time is ever missing, assume the window frees this long from now.
   fallbackWindowMs: 5 * 60 * 60 * 1000, // 5h
@@ -134,6 +176,10 @@ module.exports = {
   switchHome,
   vaultFile,
   rateFile,
+  rateDir,
+  runLockFile,
+  watchLockFile,
+  serviceLogFile,
   userConfigFile,
   logFile,
   DEFAULTS,

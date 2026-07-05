@@ -11,6 +11,8 @@
  *   remove <label>    Delete <label> from the vault.
  *   capture           Re-save the live token into the active account.
  *   run [-- args]     Unattended mode: wrap `claude`, auto-switch on limit.
+ *   watch             Headless monitor loop (used by the launchd service).
+ *   service <cmd>     install | uninstall | status of the launchd user agent.
  *   statusline        (internal) statusLine relay — invoked by Claude Code.
  *   statusline-install / statusline-uninstall / statusline-status
  *   help
@@ -29,7 +31,7 @@ function die(msg, code = 1) {
   process.exit(code);
 }
 
-function cmdAdd(label, opts) {
+async function cmdAdd(label, opts) {
   if (!label) die('Usage: claude-switch add <label>');
   const v = vault.load();
   const existing = vault.getAccount(v, label);
@@ -43,7 +45,9 @@ function cmdAdd(label, opts) {
     die(`Cannot read the live credentials: ${e.message}`);
   }
   creds.parseAndValidate(blob);
-  const identity = creds.readIdentity();
+  // Identity comes from the token itself (profile endpoint) so the label
+  // always matches the credentials, even if the identity file is stale.
+  const identity = (await creds.buildIdentity(blob)) || creds.readIdentity();
   vault.upsertAccount(v, label, {
     credentials: blob,
     identity,
@@ -95,10 +99,10 @@ function cmdRemove(label) {
   process.stdout.write(`Removed "${label}".\n`);
 }
 
-function cmdCapture() {
+async function cmdCapture() {
   const v = vault.load();
   if (!vault.activeAccount(v)) die('No active account to capture into. Use `add` or `use` first.');
-  const ok = swap.captureActive(v);
+  const ok = await swap.captureActiveWithIdentity(v);
   process.stdout.write(ok ? `Re-captured live token into "${v.activeId}".\n` : 'Nothing captured.\n');
 }
 
@@ -111,6 +115,10 @@ function help() {
       `  claude-switch capture           re-save the live token into the active account\n` +
       `  claude-switch remove <label>    delete an account\n` +
       `  claude-switch run [-- args]     unattended: wrap claude, auto-switch on limit\n` +
+      `  claude-switch watch             headless monitor (what the service runs)\n` +
+      `  claude-switch service install   install the always-on launchd watcher\n` +
+      `  claude-switch service status    watcher state + recent log lines\n` +
+      `  claude-switch service uninstall remove the launchd watcher\n` +
       `  claude-switch statusline-status statusLine relay install state\n` +
       `  claude-switch help\n\n` +
       `Setup (once per account):\n` +
@@ -150,6 +158,18 @@ function main() {
       return cmdCapture();
     case 'run':
       return runner.run(forwardArgs);
+    case 'watch': {
+      const service = require('../src/service');
+      return service.watch();
+    }
+    case 'service': {
+      const service = require('../src/service');
+      const sub = positional[1];
+      if (sub === 'install') return service.serviceInstall();
+      if (sub === 'uninstall') return service.serviceUninstall();
+      if (sub === 'status') return service.serviceStatus();
+      return die('Usage: claude-switch service <install|uninstall|status>');
+    }
     case 'statusline':
       return statusline.runRelay();
     case 'statusline-install':
@@ -174,4 +194,7 @@ function main() {
   }
 }
 
-main();
+Promise.resolve(main()).catch((e) => {
+  process.stderr.write(`claude-switch: ${e && e.message ? e.message : e}\n`);
+  process.exit(1);
+});

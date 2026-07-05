@@ -143,6 +143,101 @@ function identityLabel(identity) {
   return identity.emailAddress || identity.email || identity.accountUuid || '(unknown)';
 }
 
+// --- Live identity via the OAuth profile endpoint --------------------------
+
+const PROFILE_URL = 'https://api.anthropic.com/api/oauth/profile';
+const PROFILE_BETA = 'oauth-2025-04-20';
+
+/**
+ * Ask Anthropic who a given access token belongs to.
+ *
+ * Returns one of three shapes:
+ *   { ok:true, status:200, emailAddress, accountUuid, organizationName, raw }
+ *     when the token is live and the account resolved,
+ *   { ok:false, status, invalid:true }
+ *     when the token is rejected (401/403) — the token is dead,
+ *   null
+ *     when we could not tell (network error, timeout, non-JSON, other status).
+ *
+ * Never throws and never logs the token.
+ */
+async function fetchProfile(accessToken) {
+  if (!accessToken || typeof accessToken !== 'string') return null;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 5000);
+  let res;
+  try {
+    res = await fetch(PROFILE_URL, {
+      method: 'GET',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        'anthropic-beta': PROFILE_BETA,
+      },
+      signal: controller.signal,
+    });
+  } catch (_) {
+    return null; // network error or timeout (aborted) — unknown
+  } finally {
+    clearTimeout(timer);
+  }
+
+  if (res.status === 401 || res.status === 403) {
+    return { ok: false, status: res.status, invalid: true };
+  }
+  if (res.status !== 200) return null; // 5xx / rate-limited / unexpected — unknown
+
+  let json;
+  try {
+    json = await res.json();
+  } catch (_) {
+    return null; // 200 but unparseable — treat as unknown
+  }
+  const account = (json && json.account) || {};
+  const organization = (json && json.organization) || {};
+  return {
+    ok: true,
+    status: 200,
+    emailAddress: account.email_address || account.emailAddress || account.email || null,
+    accountUuid: account.uuid || account.accountUuid || account.account_uuid || null,
+    organizationName: organization.name || organization.organizationName || null,
+    raw: json,
+  };
+}
+
+/**
+ * Resolve the identity behind a credential blob string.
+ *
+ * Prefers the live profile endpoint (source 'token'); if that is unknown or the
+ * token is dead, falls back to whatever the identity file records (source
+ * 'identity-file'). May return null when nothing is available.
+ */
+async function buildIdentity(blobString) {
+  let accessToken = null;
+  try {
+    const obj = JSON.parse(blobString);
+    const oauth = obj[cfg.OAUTH_KEY] || {};
+    accessToken = oauth.accessToken || null;
+  } catch (_) {
+    /* fall through to the identity file */
+  }
+
+  if (accessToken) {
+    const profile = await fetchProfile(accessToken);
+    if (profile && profile.ok) {
+      return {
+        emailAddress: profile.emailAddress,
+        accountUuid: profile.accountUuid,
+        organizationName: profile.organizationName,
+        source: 'token',
+      };
+    }
+  }
+
+  const fromFile = readIdentity();
+  if (fromFile) return Object.assign({}, fromFile, { source: 'identity-file' });
+  return null;
+}
+
 module.exports = {
   readActive,
   writeActive,
@@ -150,4 +245,6 @@ module.exports = {
   readIdentity,
   writeIdentity,
   identityLabel,
+  fetchProfile,
+  buildIdentity,
 };

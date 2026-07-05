@@ -133,6 +133,73 @@ function ok(name) {
   }
 })();
 
+// --- service: fresh-sample filtering ---------------------------------------
+(function freshSamplesTest() {
+  const service = require('../src/service');
+  const rateDir = require('../src/config').rateDir || path.join(tmp, 'rate');
+  fs.mkdirSync(rateDir, { recursive: true });
+  const now = Date.now();
+  fs.writeFileSync(
+    path.join(rateDir, 'fresh.json'),
+    JSON.stringify({ ts: now - 3000, session_id: 'fresh' })
+  );
+  fs.writeFileSync(
+    path.join(rateDir, 'stale.json'),
+    JSON.stringify({ ts: now - 120000, session_id: 'stale' })
+  );
+  const samples = fs
+    .readdirSync(rateDir)
+    .filter((n) => n.endsWith('.json'))
+    .map((n) => JSON.parse(fs.readFileSync(path.join(rateDir, n), 'utf8')));
+  const cfgLike = { sampleFreshMs: 30000, swapDebounceMs: 20000 };
+  const fresh = service.freshSamples(samples, now, cfgLike, 0);
+  assert(fresh.length === 1 && fresh[0].session_id === 'fresh', 'keeps only the fresh sample');
+  ok('service.freshSamples keeps only the fresh sample');
+})();
+
+// --- notify: ps parsing -----------------------------------------------------
+(function parseTargetsTest() {
+  const notify = require('../src/notify');
+  const psOutput = [
+    '  4001 ttys004 /opt/homebrew/bin/claude',
+    '  4002 ttys005 claude --bg-spare',
+    '  4003 ttys006 claude daemon run',
+    '  4004 ??      node /x/bin/claude-switch.js statusline',
+    '  4005 ttys007 /usr/local/bin/claude --continue',
+  ].join('\n');
+  const targets = notify.parseTargets(psOutput, { excludePids: [4005] });
+  assert(targets.length === 1, 'only the real interactive claude row survives');
+  assert(targets[0].pid === 4001 && targets[0].tty === 'ttys004', 'correct target row kept');
+  ok('notify.parseTargets filters bg/daemon/no-tty/excluded rows');
+})();
+
+// --- service: launchd plist rendering --------------------------------------
+(function renderPlistTest() {
+  const service = require('../src/service');
+  const xml = service.renderPlist({
+    execPath: '/usr/local/bin/node',
+    binPath: '/x/bin/claude-switch.js',
+    uid: 501,
+    home: '/Users/x',
+    logFile: '/Users/x/.claude-switch/service.log',
+  });
+  assert(xml.includes('com.claude-switch.watch'), 'contains the Label');
+  assert(xml.includes('/usr/local/bin/node'), 'contains the node exec path');
+  assert(xml.includes('/x/bin/claude-switch.js'), 'contains the bin path');
+  assert(xml.includes('KeepAlive'), 'contains KeepAlive');
+  assert(xml.includes('/Users/x/.claude-switch/service.log'), 'contains the log path');
+  ok('service.renderPlist emits a valid-looking launchd agent plist');
+})();
+
+// --- notify: AppleScript escaping ------------------------------------------
+(function escapeTest() {
+  const notify = require('../src/notify');
+  const out = notify.escapeAppleScript('say "hi" \\ ok');
+  assert(out.includes('\\"'), 'double quotes are escaped');
+  assert(out.includes('\\\\'), 'backslashes are escaped');
+  ok('notify.escapeAppleScript escapes quotes and backslashes');
+})();
+
 // --- cleanup ---------------------------------------------------------------
 fs.rmSync(tmp, { recursive: true, force: true });
 process.stdout.write(`\nAll ${passed} checks passed.\n`);

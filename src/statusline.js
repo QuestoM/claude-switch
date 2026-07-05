@@ -14,6 +14,7 @@
  * value is backed up in the vault and restored on `run` exit / uninstall).
  */
 
+const fs = require('fs');
 const path = require('path');
 const cfg = require('./config');
 const {
@@ -21,10 +22,14 @@ const {
   updateJsonPreserving,
   readJsonOrNull,
   ensureSwitchHome,
+  ensureDir,
   run,
   nowMs,
 } = require('./util');
 const vault = require('./vault');
+
+const PRUNE_MIN_INTERVAL_MS = 60 * 1000; // prune at most once a minute
+const SAMPLE_MAX_AGE_MS = 10 * 60 * 1000; // delete samples older than 10 minutes
 
 const BIN = path.resolve(__dirname, '..', 'bin', 'claude-switch.js');
 
@@ -101,16 +106,23 @@ function runRelay() {
       /* ignore malformed input */
     }
 
-    // 1. Persist rate-limit state for the runner.
+    // 1. Persist this session's rate-limit state for the runner. Each session
+    //    writes its own file so concurrent sessions never clobber each other.
     try {
       const rl = (parsed && parsed.rate_limits) || {};
+      const sessionId = parsed && (parsed.session_id || parsed.sessionId);
       ensureSwitchHome();
-      writeJsonLocked(cfg.rateFile, {
+      ensureDir(cfg.rateDir, 0o700);
+      const name = sessionId ? String(sessionId) : `pid-${process.ppid}`;
+      const safeName = name.replace(/[^A-Za-z0-9._-]/g, '_');
+      writeJsonLocked(path.join(cfg.rateDir, `${safeName}.json`), {
         ts: nowMs(),
-        session_id: parsed && (parsed.session_id || parsed.sessionId),
+        session_id: sessionId || null,
+        ppid: process.ppid,
         five_hour: rl.five_hour || null,
         seven_day: rl.seven_day || null,
       });
+      pruneSamples();
     } catch (_) {
       /* never block the status line on our bookkeeping */
     }
@@ -129,6 +141,42 @@ function runRelay() {
     }
     process.stdout.write(defaultLine(parsed));
   });
+}
+
+/**
+ * Delete stale per-session samples. Rate-limited to once per minute via the
+ * mtime of a marker file so we do not stat the whole directory on every render.
+ * Swallows all errors — pruning must never disturb the status line.
+ */
+function pruneSamples() {
+  try {
+    const marker = path.join(cfg.rateDir, '.last-prune');
+    try {
+      const st = fs.statSync(marker);
+      if (nowMs() - st.mtimeMs < PRUNE_MIN_INTERVAL_MS) return;
+    } catch (_) {
+      /* no marker yet — proceed to prune */
+    }
+    try {
+      fs.writeFileSync(marker, '', { mode: 0o600 });
+    } catch (_) {}
+    const cutoff = nowMs() - SAMPLE_MAX_AGE_MS;
+    let names = [];
+    try {
+      names = fs.readdirSync(cfg.rateDir);
+    } catch (_) {
+      return;
+    }
+    for (const n of names) {
+      if (!n.endsWith('.json')) continue;
+      const p = path.join(cfg.rateDir, n);
+      try {
+        if (fs.statSync(p).mtimeMs < cutoff) fs.unlinkSync(p);
+      } catch (_) {}
+    }
+  } catch (_) {
+    /* pruning is best-effort */
+  }
 }
 
 /** Minimal status line when the user had none: model + 5h usage. */
