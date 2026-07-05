@@ -117,7 +117,7 @@ async function run(forwardArgs) {
         if (!state) return;
         if (state.ts && state.ts < lastSwapAt) return; // stale (pre-swap) sample
 
-        const { exhausted, resetsAtMs, usedPct } = detect.evaluateRateState(state);
+        const { exhausted, resetsAtMs, blockingPct, reason } = detect.evaluateRateState(state);
         if (!exhausted) return;
 
         const v2 = vault.load();
@@ -125,8 +125,9 @@ async function run(forwardArgs) {
         if (!act) return;
         act.exhaustedUntil = resetsAtMs || nowMs() + c.fallbackWindowMs;
         vault.save(v2);
+        const label = reason === 'seven_day' ? 'weekly limit' : reason === 'five_hour' ? '5h limit' : `${reason} limit`;
         log(
-          `Active "${act.id}" hit 5h limit (used ${usedPct}%). Window frees ${fmtWhen(act.exhaustedUntil)}.`
+          `Active "${act.id}" hit ${label} (used ${blockingPct}%). Frees ${fmtWhen(act.exhaustedUntil)}.`
         );
 
         const next = vault.pickNext(v2, { excludeId: act.id });

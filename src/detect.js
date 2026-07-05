@@ -22,21 +22,50 @@ const { config } = require('./config');
 const { log, stripAnsi } = require('./util');
 
 /**
- * Given the parsed rate-limit state object our relay wrote, decide whether the
- * active 5-hour window is exhausted.
- * Returns { exhausted: bool, resetsAtMs: number|null, usedPct: number|null }.
+ * Given the parsed rate-limit state our relay wrote, decide whether the active
+ * account is out of capacity — considering BOTH the 5-hour window AND the
+ * 7-day (weekly) window. The weekly cap is the binding constraint for heavy
+ * users: an account maxed on the weekly limit stays blocked for days even
+ * after its 5-hour window resets, so we must not route to it until the weekly
+ * window frees.
+ *
+ * An account is "exhausted" if EITHER window is over its threshold. It becomes
+ * usable again only when the LATEST blocking window resets, so:
+ *   resetsAtMs = max(resets_at of every currently-blocking window)
+ *
+ * Returns { exhausted, resetsAtMs, usedPct (5h, for display), blockingPct,
+ *           reason ('five_hour' | 'seven_day' | 'five_hour+seven_day' | null) }.
  */
 function evaluateRateState(state) {
   const c = config();
-  const fh = state && state.five_hour;
-  if (!fh || typeof fh.used_percentage !== 'number') {
-    return { exhausted: false, resetsAtMs: null, usedPct: null };
+  const windows = [];
+  const consider = (w, threshold, name) => {
+    if (!w || typeof w.used_percentage !== 'number') return;
+    windows.push({
+      name,
+      usedPct: w.used_percentage,
+      over: w.used_percentage >= threshold,
+      resetMs: typeof w.resets_at === 'number' ? Math.round(w.resets_at * 1000) : null,
+    });
+  };
+  consider(state && state.five_hour, c.switchThresholdPct, 'five_hour');
+  consider(state && state.seven_day, c.weeklyThresholdPct, 'seven_day');
+
+  const fh = windows.find((w) => w.name === 'five_hour');
+  const usedPct = fh ? fh.usedPct : null;
+
+  const blocking = windows.filter((w) => w.over);
+  const exhausted = blocking.length > 0;
+
+  let resetsAtMs = null;
+  let blockingPct = null;
+  if (exhausted) {
+    const times = blocking.map((w) => w.resetMs).filter((x) => x != null);
+    resetsAtMs = times.length ? Math.max(...times) : null;
+    blockingPct = Math.max(...blocking.map((w) => w.usedPct));
   }
-  const usedPct = fh.used_percentage;
-  const resetsAtMs =
-    typeof fh.resets_at === 'number' ? Math.round(fh.resets_at * 1000) : null;
-  const exhausted = usedPct >= c.switchThresholdPct;
-  return { exhausted, resetsAtMs, usedPct };
+  const reason = blocking.map((w) => w.name).join('+') || null;
+  return { exhausted, resetsAtMs, usedPct, blockingPct, reason };
 }
 
 /** Compile the fallback text matchers once. */

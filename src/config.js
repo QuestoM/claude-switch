@@ -69,6 +69,12 @@ const DEFAULTS = {
   // (Slightly below 100 so we move before hard-blocking mid-request.)
   switchThresholdPct: 95,
 
+  // Swap when the active account's 7-day (weekly) window is at/above this %.
+  // The weekly cap is the binding constraint for heavy users: once maxed, the
+  // account is blocked for days even after its 5-hour window resets, so the
+  // scheduler keeps it out of rotation until the weekly window frees.
+  weeklyThresholdPct: 98,
+
   // How often the runner re-reads the rate-limit state file.
   pollIntervalMs: 3000,
 

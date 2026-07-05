@@ -97,9 +97,9 @@ claude-switch help
 
 ## How switching decides (the scheduler)
 
-Each account tracks `exhaustedUntil` (epoch ms when its 5-hour window frees). On a limit:
+Each account tracks `exhaustedUntil` (epoch ms when it becomes usable again). The tool watches **both** the 5-hour window and the **7-day (weekly)** window — the weekly cap is the binding constraint for heavy users, since a weekly-maxed account stays blocked for days even after its 5-hour window resets. An account is treated as exhausted if **either** window is over its threshold, and `exhaustedUntil` is set to the **later** of the blocking windows' resets. On a limit:
 
-1. The outgoing account's freshest token is **captured** (in case a refresh rotated it), then it's marked exhausted until its parsed `resets_at`.
+1. The outgoing account's freshest token is **captured** (in case a refresh rotated it), then it's marked exhausted until the blocking window's `resets_at`.
 2. Among accounts whose window is **available now** (excluding the one just exhausted), it picks one by policy:
    - `earliest-freed` (default) — the one freed longest ago (most likely to have a full window), or
    - `round-robin`.
@@ -120,6 +120,7 @@ Optional JSON at `~/.claude-switch/config.json` (merged over defaults):
 {
   "selectionPolicy": "earliest-freed",   // or "round-robin"
   "switchThresholdPct": 95,              // swap when 5h usage ≥ this %
+  "weeklyThresholdPct": 98,              // swap when 7-day usage ≥ this %
   "pollIntervalMs": 3000,                // how often the runner re-reads rate state
   "swapDebounceMs": 20000,               // ignore rate signals right after a swap
   "fallbackWindowMs": 18000000,          // 5h; used only if a reset time is missing

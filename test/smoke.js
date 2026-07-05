@@ -86,6 +86,24 @@ function ok(name) {
   assert(none.exhausted === false && none.resetsAtMs === null, 'absent data is safe');
   ok('absent rate data → safe no-op');
 
+  // Weekly cap is binding even when the 5-hour window looks fine.
+  const weekly = detect.evaluateRateState({
+    five_hour: { used_percentage: 20, resets_at: 1000 }, // plenty of 5h left
+    seven_day: { used_percentage: 99, resets_at: 500000 }, // but weekly maxed
+  });
+  assert(weekly.exhausted === true, 'weekly-maxed account is exhausted');
+  assert(weekly.reason === 'seven_day', 'reason is the weekly window');
+  assert(weekly.resetsAtMs === 500000 * 1000, 'frees at the weekly reset (days out)');
+  ok('weekly maxed but 5h fine → exhausted until weekly resets');
+
+  // Both windows blocking → usable only when the LATER one resets.
+  const both = detect.evaluateRateState({
+    five_hour: { used_percentage: 100, resets_at: 1000 },
+    seven_day: { used_percentage: 100, resets_at: 900000 },
+  });
+  assert(both.resetsAtMs === 900000 * 1000, 'both blocking → wait for the later reset');
+  ok('both windows blocking → resets at the later of the two');
+
   // text fallback clock parse
   const t = detect.parseClock('3:00pm');
   assert(typeof t === 'number' && t > Date.now() - 86400000, 'clock parses to a timestamp');
