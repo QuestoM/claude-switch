@@ -1,0 +1,21 @@
+# Dependencies (none at runtime, but keep node_modules out anyway)
+node_modules/
+
+# macOS
+.DS_Store
+
+# Editor
+.vscode/
+.idea/
+*.swp
+
+# Local runtime state / secrets — NEVER commit these.
+# claude-switch keeps its vault + logs under ~/.claude-switch (outside the repo),
+# but guard against accidental local copies:
+.claude-switch/
+vault.json
+ratelimit.json
+switch.log
+*.credentials.json
+*.blob
+scratch/

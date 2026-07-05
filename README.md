@@ -1,0 +1,167 @@
+# claude-switch
+
+Unattended multi-account switcher for the **Claude Code CLI**. It wraps `claude`, watches Claude Code's own **5-hour rate-limit data**, and instantly swaps to another of *your own* paid subscriptions — tracking **each account's reset window** so it always routes to one that's actually available. You log in through the browser **once per account**; after that it runs hands-free.
+
+This is a continuity tool for people who legitimately hold multiple subscriptions. It does not bypass or exceed any single account's entitlements.
+
+---
+
+## How it detects the limit (the important part)
+
+Claude Code has no external usage API you can poll. But it **feeds structured rate-limit data to the `statusLine` command** on every render. The stdin JSON contains (verified in the binary):
+
+```jsonc
+"rate_limits": {
+  "five_hour": { "used_percentage": 0-100, "resets_at": <epoch seconds> },
+  "seven_day": { "used_percentage": 0-100, "resets_at": <epoch seconds> }
+}
+```
+
+`claude-switch run` installs a tiny **statusLine relay** that writes this data to `~/.claude-switch/ratelimit.json` and then chains to whatever status line you already had (or prints a minimal one). The runner watches that file. When the active account's 5-hour window crosses the threshold, it reads the **exact `resets_at`**, records it against that account, picks the next available account, stops `claude`, swaps the credentials, and relaunches.
+
+Two consequences:
+- We get the **precise reset time per account** — no fuzzy text parsing.
+- **No `node-pty` / native module** — the child `claude` runs with the real TTY (full TUI) and the trigger comes from the state file. `npm install` has **zero** dependencies and just works on any Node ≥ 18.
+
+There's also a text-scraping fallback (`src/detect.js`) if the rate-limit data is ever absent.
+
+---
+
+## Security model (read this)
+
+- **The vault** (`~/.claude-switch/vault.json`) holds your accounts' long-lived refresh tokens. It is written **owner-only (`0600`)** inside a **`0700`** directory, and is **never logged**. Treat it as secret material and keep full-disk encryption on (**FileVault** / **BitLocker**).
+- **Reads never expose secrets.** Capturing the live blob reads it from the Keychain (`security … -w`, secret returns on stdout) or the creds file — never via the command line.
+- **macOS write caveat (honest):** writing the active credential to the Keychain uses `security add-generic-password -w <blob>`, which places the blob in the process arguments for the few milliseconds the command runs. `security` offers **no size-safe stdin path** for a multi-KB secret (its interactive `getpass` is capped by the terminal line length and silently truncates — verified). On a single-user machine this is a small, brief exposure; documented here rather than hidden. Windows/Linux writes go to a `0600` file (no argv exposure).
+- **Every write is verified** by reading it back and comparing byte-for-byte; a mismatch **aborts loudly** instead of corrupting your login.
+- **The active `~/.claude/.credentials.json`** (Windows/Linux) is written `0600`. On macOS the active credential lives in the login Keychain, exactly where Claude Code keeps it.
+
+> The whole credential blob is snapshotted and restored **verbatim** (it may contain `claudeAiOauth`, `mcpOAuth`, …), so nothing about your login is lost across a swap.
+
+---
+
+## Requirements
+
+- **Node.js 18+** (you already have it for Claude Code).
+- **`claude` on your `PATH`.**
+- macOS: the **login Keychain** (default). Linux/Windows: a writable `~/.claude/.credentials.json`.
+- **Two or more Claude accounts**, each logged in once. One account works too, but there's nothing to switch to.
+
+No compiler, no native modules.
+
+## Install
+
+```bash
+cd claude-switch
+npm install            # no dependencies; just sets up the bin
+npm link               # optional: gives you a global `claude-switch`
+# or run directly:     node bin/claude-switch.js <command>
+```
+
+## Setup (one-time per account)
+
+```bash
+# Account 1
+claude                       # log in via browser (once)
+claude-switch add work       # captures the now-logged-in account as "work"
+
+# Account 2
+claude                       # log in as your second account (once)
+claude-switch add personal
+
+# …repeat for 3, 4, or more accounts…
+claude-switch list           # confirm they're all captured
+```
+
+## Run
+
+```bash
+claude-switch run
+# forward args to claude after --, e.g. resume the conversation on switch:
+claude-switch run -- --continue
+```
+
+`run` launches `claude` inside the real terminal (the TUI works normally). When the active account's 5-hour window fills up, claude-switch records its reset time, picks the next **available** account, swaps the credentials, and relaunches `claude`. It restores your original `statusLine` on exit.
+
+## Other commands
+
+```bash
+claude-switch list                 # accounts, active one, per-account reset windows
+claude-switch use work             # manually switch live creds (then start claude)
+claude-switch capture              # re-save the live token into the active account
+claude-switch remove personal
+claude-switch statusline-status    # is the relay installed right now?
+claude-switch help
+```
+
+---
+
+## How switching decides (the scheduler)
+
+Each account tracks `exhaustedUntil` (epoch ms when its 5-hour window frees). On a limit:
+
+1. The outgoing account's freshest token is **captured** (in case a refresh rotated it), then it's marked exhausted until its parsed `resets_at`.
+2. Among accounts whose window is **available now** (excluding the one just exhausted), it picks one by policy:
+   - `earliest-freed` (default) — the one freed longest ago (most likely to have a full window), or
+   - `round-robin`.
+3. It **never** jumps back to a still-recovering account just because it's #1. With 4 accounts it always lands on a live window.
+4. If *everything* is exhausted, it logs the soonest reset and stays put (Claude Code shows its own limit message) rather than dropping you.
+
+## Keeping you logged in
+
+Claude Code auto-refreshes the access token using the long-lived refresh token, so persistence is essentially free. Because a refresh can **rotate** the stored blob, claude-switch re-captures the live token into the vault **right before switching away** (and via `claude-switch capture` any time) — so a rotated refresh token is never lost.
+
+---
+
+## Configuration
+
+Optional JSON at `~/.claude-switch/config.json` (merged over defaults):
+
+```jsonc
+{
+  "selectionPolicy": "earliest-freed",   // or "round-robin"
+  "switchThresholdPct": 95,              // swap when 5h usage ≥ this %
+  "pollIntervalMs": 3000,                // how often the runner re-reads rate state
+  "swapDebounceMs": 20000,               // ignore rate signals right after a swap
+  "fallbackWindowMs": 18000000,          // 5h; used only if a reset time is missing
+  "claudeCommand": "claude",
+
+  // Text fallback matchers (only used if the statusLine data is unavailable):
+  "limitPatterns":   ["reached your[\\w\\s-]*?usage limit", "usage limit reached"],
+  "resetAtPatterns": ["resets?(?: at)?\\s+(\\d{1,2}:\\d{2}\\s?(?:am|pm)?)"],
+  "resetInPatterns": ["resets?\\s+in\\s+(?:(\\d+)\\s*h)?\\s*(?:(\\d+)\\s*m)?"]
+}
+```
+
+Set `CLAUDE_CONFIG_DIR` if your Claude Code config dir isn't `~/.claude` — the tool honors it. Set `CLAUDE_SWITCH_DIR` to relocate the vault.
+
+---
+
+## Caveats
+
+- **The credential format is internal/undocumented.** A future Claude Code update could change the Keychain service name, the file path, or the blob shape. Those constants live in `src/config.js` and the tool **fails loudly** if it can't find/parse them.
+- **The statusLine schema is likewise internal.** If Claude Code stops feeding `rate_limits`, the runner falls back to text scraping; keep `limitPatterns` current (near-misses are logged to `~/.claude-switch/switch.log`).
+- **Swapping mid-session restarts `claude`.** Use `claude-switch run -- --continue` to resume the conversation on the new account.
+- **Linux/Windows** store the active credential as a `0600` file (Claude Code's own format) — keep disk encryption on.
+
+## Files
+
+```
+bin/claude-switch.js   CLI
+src/config.js          paths, verified constants, config defaults + merge
+src/util.js            atomic 0600 writes, JSON-preserving edits, logging, exec
+src/creds.js           read/write ACTIVE creds (Keychain / file) + identity, verified
+src/vault.js           account registry + scheduler (pickNext / soonestFree)
+src/swap.js            capture-active + apply-account (the atomic swap)
+src/detect.js          rate-state evaluation (primary) + text fallback parsing
+src/statusline.js      statusLine relay + reversible settings.json install
+src/runner.js          the unattended run loop
+test/smoke.js          isolated tests (scheduler, detect, keychain round-trip)
+```
+
+## Development
+
+```bash
+npm test               # runs test/smoke.js in an isolated CLAUDE_SWITCH_DIR
+```
+
+The smoke test uses a throwaway Keychain service, so it never touches your real credentials.

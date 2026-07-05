@@ -1,0 +1,16 @@
+{
+  "name": "claude-switch",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Unattended multi-account switcher for the Claude Code CLI. Watches Claude Code's own rate-limit data (via a statusLine relay) and hot-swaps between your own paid subscriptions, tracking each account's 5-hour reset window. Zero runtime dependencies.",
+  "type": "commonjs",
+  "bin": {
+    "claude-switch": "bin/claude-switch.js"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "test": "node test/smoke.js"
+  }
+}
