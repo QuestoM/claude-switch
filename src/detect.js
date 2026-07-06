@@ -20,6 +20,7 @@
 
 const { config } = require('./config');
 const { log, stripAnsi } = require('./util');
+const predict = require('./predict');
 
 /**
  * Given the parsed rate-limit state our relay wrote, decide whether the active
@@ -66,6 +67,94 @@ function evaluateRateState(state) {
   }
   const reason = blocking.map((w) => w.name).join('+') || null;
   return { exhausted, resetsAtMs, usedPct, blockingPct, reason };
+}
+
+/**
+ * Decide whether to switch AWAY from the active account now, folding three
+ * signals per window (5-hour, 7-day):
+ *
+ *   1. hard      — used% ≥ switchThreshold / weeklyThreshold (the old behavior;
+ *                  the account is about to hard-block mid-request).
+ *   2. proactive — used% ≥ proactiveThreshold (default 90) / weeklyProactive.
+ *                  Move with headroom so the swap + resume finish in time.
+ *   3. predicted — the burn-rate model projects the window will reach its hard
+ *                  threshold within predictHorizonMs, and used% is already past
+ *                  predictFloorPct. This is the "something better than 90%"
+ *                  path: a steep burn triggers a switch below the flat floor.
+ *
+ * `histories` is optional: { five_hour: series, seven_day: series } where each
+ * series is [{ ts, pct }] (see predict.js). Without it, only hard/proactive
+ * fire. Returns:
+ *   { switch, resetsAtMs, usedPct, blockingPct, reason, mode, etaMs }
+ * where mode ∈ 'hard' | 'proactive' | 'predicted' | null and reason names the
+ * binding window(s) (e.g. 'five_hour', 'seven_day').
+ */
+function decideSwitch(state, histories, now = Date.now()) {
+  const c = config();
+  const specs = [
+    {
+      name: 'five_hour',
+      w: state && state.five_hour,
+      hard: c.switchThresholdPct,
+      proactive: c.proactiveThresholdPct,
+    },
+    {
+      name: 'seven_day',
+      w: state && state.seven_day,
+      hard: c.weeklyThresholdPct,
+      proactive: c.weeklyProactiveThresholdPct,
+    },
+  ];
+
+  let best = null; // strongest trigger across windows
+  const rank = { hard: 3, proactive: 2, predicted: 1 };
+  for (const s of specs) {
+    if (!s.w || typeof s.w.used_percentage !== 'number') continue;
+    const usedPct = s.w.used_percentage;
+    const resetMs = typeof s.w.resets_at === 'number' ? Math.round(s.w.resets_at * 1000) : null;
+
+    let mode = null;
+    let etaMs = null;
+    if (usedPct >= s.hard) {
+      mode = 'hard';
+    } else if (usedPct >= s.proactive) {
+      mode = 'proactive';
+    } else if (histories && histories[s.name]) {
+      const p = predict.project(histories[s.name], {
+        now,
+        windowMs: c.predictWindowMs,
+        capPct: s.hard,
+        targetPct: s.hard,
+        minPoints: c.predictMinPoints,
+        minSpanMs: c.predictMinSpanMs,
+      });
+      if (
+        p.confident &&
+        usedPct >= c.predictFloorPct &&
+        p.etaToTargetMs != null &&
+        p.etaToTargetMs <= c.predictHorizonMs
+      ) {
+        mode = 'predicted';
+        etaMs = p.etaToTargetMs;
+      }
+    }
+    if (!mode) continue;
+    const cand = { name: s.name, usedPct, resetMs, mode, etaMs };
+    if (!best || rank[mode] > rank[best.mode]) best = cand;
+  }
+
+  if (!best) {
+    return { switch: false, resetsAtMs: null, usedPct: null, blockingPct: null, reason: null, mode: null, etaMs: null };
+  }
+  return {
+    switch: true,
+    resetsAtMs: best.resetMs,
+    usedPct: best.usedPct,
+    blockingPct: best.usedPct,
+    reason: best.name,
+    mode: best.mode,
+    etaMs: best.etaMs,
+  };
 }
 
 /** Compile the fallback text matchers once. */
@@ -147,6 +236,7 @@ function parseClock(s) {
 
 module.exports = {
   evaluateRateState,
+  decideSwitch,
   compileMatchers,
   scanText,
   parseResetFromText,

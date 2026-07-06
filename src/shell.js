@@ -1,0 +1,114 @@
+'use strict';
+
+/**
+ * Transparent `claude` wrapper — the "don't make me type claude-switch run"
+ * path. We install a shell function named `claude` into the user's shell rc so
+ * that typing `claude` transparently becomes `claude-switch run -- ...`. The
+ * user keeps their habit; they get unattended switching (kill + relaunch with
+ * --continue on limit) for free.
+ *
+ * The block is delimited by markers so uninstall is exact and reversible. A
+ * guard env var (CLAUDE_SWITCH_ACTIVE) prevents any re-entry: the runner exports
+ * it to the child, so a nested `claude` inside a wrapped session runs the plain
+ * binary. (Node's spawn resolves `claude` via PATH to the real binary, not the
+ * shell function, so the runner itself never recurses — the guard is defense in
+ * depth and also covers subshells that do source the rc.)
+ */
+
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+
+const BEGIN = '# >>> claude-switch wrapper >>>';
+const END = '# <<< claude-switch wrapper <<<';
+const GUARD = 'CLAUDE_SWITCH_ACTIVE';
+
+/** The rc file for the user's login shell (zsh default on modern macOS). */
+function rcFile(shell = process.env.SHELL || '') {
+  const home = os.homedir();
+  if (/zsh/.test(shell)) return path.join(home, '.zshrc');
+  if (/bash/.test(shell)) {
+    // Prefer an existing ~/.bashrc, else ~/.bash_profile (macOS login shells).
+    const rc = path.join(home, '.bashrc');
+    const prof = path.join(home, '.bash_profile');
+    if (fs.existsSync(rc)) return rc;
+    if (fs.existsSync(prof)) return prof;
+    return rc;
+  }
+  // Fish and others have different function syntax; not auto-supported.
+  return path.join(home, '.zshrc');
+}
+
+/** The wrapper block. `claude` runs the real binary when already wrapped. */
+function block() {
+  return [
+    BEGIN,
+    'claude() {',
+    `  if [ -n "$${GUARD}" ]; then command claude "$@"; return; fi`,
+    '  command claude-switch run -- "$@"',
+    '}',
+    END,
+    '',
+  ].join('\n');
+}
+
+function hasBlock(text) {
+  return text.includes(BEGIN);
+}
+
+/**
+ * Strip our wrapper block from text, restoring the original byte-for-byte.
+ * install() inserts `<separator \n> BEGIN…END \n`, so we remove the block, the
+ * single newline right after END, and the one separator newline before BEGIN.
+ */
+function withoutBlock(text) {
+  const start = text.indexOf(BEGIN);
+  if (start === -1) return text;
+  const endIdx = text.indexOf(END, start);
+  if (endIdx === -1) return text; // malformed; leave as-is
+  let after = endIdx + END.length;
+  if (text[after] === '\n') after += 1; // newline right after END
+  let before = start;
+  if (before > 0 && text[before - 1] === '\n') before -= 1; // separator newline
+  return text.slice(0, before) + text.slice(after);
+}
+
+/** Install the wrapper into the shell rc. Idempotent. Returns { rc, changed }. */
+function install(shell = process.env.SHELL) {
+  const rc = rcFile(shell);
+  let text = '';
+  try {
+    text = fs.readFileSync(rc, 'utf8');
+  } catch (_) {
+    /* new rc file */
+  }
+  const base = hasBlock(text) ? withoutBlock(text) : text;
+  const next = (base.endsWith('\n') || base === '' ? base : base + '\n') + '\n' + block();
+  fs.writeFileSync(rc, next, { mode: 0o644 });
+  return { rc, changed: true };
+}
+
+/** Remove the wrapper from the shell rc. Returns { rc, removed }. */
+function uninstall(shell = process.env.SHELL) {
+  const rc = rcFile(shell);
+  let text;
+  try {
+    text = fs.readFileSync(rc, 'utf8');
+  } catch (_) {
+    return { rc, removed: false };
+  }
+  if (!hasBlock(text)) return { rc, removed: false };
+  fs.writeFileSync(rc, withoutBlock(text), { mode: 0o644 });
+  return { rc, removed: true };
+}
+
+function status(shell = process.env.SHELL) {
+  const rc = rcFile(shell);
+  let installed = false;
+  try {
+    installed = hasBlock(fs.readFileSync(rc, 'utf8'));
+  } catch (_) {}
+  return { rc, installed };
+}
+
+module.exports = { install, uninstall, status, rcFile, block, withoutBlock, hasBlock, BEGIN, END, GUARD };

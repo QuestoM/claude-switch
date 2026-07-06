@@ -27,6 +27,7 @@ const vault = require('./vault');
 const swap = require('./swap');
 const creds = require('./creds');
 const detect = require('./detect');
+const estimate = require('./estimate');
 const statusline = require('./statusline');
 const { createReconciler } = require('./reconcile');
 const { log, nowMs, fmtWhen, readJsonOrNull, writeJsonLocked, ensureSwitchHome } = require('./util');
@@ -246,7 +247,10 @@ async function run(forwardArgs) {
       const active = vault.activeAccount(vv);
       banner(`claude-switch → running as "${active.id}" (${creds.identityLabel(active.identity)})`);
 
-      const child = spawn(c.claudeCommand, launchArgs, { stdio: 'inherit' });
+      // Export the re-entry guard so a nested `claude` inside this session
+      // runs the plain binary instead of spawning another wrapped runner.
+      const childEnv = Object.assign({}, process.env, { CLAUDE_SWITCH_ACTIVE: '1' });
+      const child = spawn(c.claudeCommand, launchArgs, { stdio: 'inherit', env: childEnv });
       let pendingSwapId = null;
 
       const timer = setInterval(() => {
@@ -262,18 +266,29 @@ async function run(forwardArgs) {
         if (!state) return;
         if (state.ts && state.ts < lastSwapAt) return; // stale (pre-swap) sample
 
-        const { exhausted, resetsAtMs, blockingPct, reason } = detect.evaluateRateState(state);
-        if (!exhausted) return;
-
         const v2 = vault.load();
         const act = vault.activeAccount(v2);
         if (!act) return;
-        act.exhaustedUntil = resetsAtMs || nowMs() + c.fallbackWindowMs;
+        // Feed the cross-session history + estimate, then decide with the full
+        // signal set (hard / proactive-90% / burn-predicted).
+        const nowTs = nowMs();
+        estimate.record(act, state, nowTs);
+        const decision = detect.decideSwitch(state, estimate.histories(act.id, nowTs), nowTs);
+        if (!decision.switch) {
+          vault.save(v2); // persist the refreshed estimate even without a swap
+          return;
+        }
+        act.exhaustedUntil = decision.resetsAtMs || nowTs + c.fallbackWindowMs;
         vault.save(v2);
-        const label =
-          reason === 'seven_day' ? 'weekly limit' : reason === 'five_hour' ? '5h limit' : `${reason} limit`;
+        const label = decision.reason === 'seven_day' ? 'weekly limit' : '5h limit';
+        const how =
+          decision.mode === 'predicted'
+            ? `predicted to cap in ~${Math.round((decision.etaMs || 0) / 60000)}m`
+            : decision.mode === 'proactive'
+              ? 'proactive 90%'
+              : 'hard limit';
         log(
-          `Active "${act.id}" hit ${label} (used ${blockingPct}%). Frees ${fmtWhen(act.exhaustedUntil)}.`
+          `Active "${act.id}" ${label} (used ${decision.blockingPct}%, ${how}). Frees ${fmtWhen(act.exhaustedUntil)}.`
         );
 
         const next = vault.pickNext(v2, { excludeId: act.id });

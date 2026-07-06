@@ -74,6 +74,9 @@ const logFile = path.join(switchHome, 'switch.log');
 const viewFile = path.join(switchHome, 'view.json');
 // Click-server rendezvous: { pid, port, token } of the live toggle endpoint.
 const clickFile = path.join(switchHome, 'click.json');
+// Per-account cross-session usage history (one JSONL file per account), the
+// raw material for burn-rate prediction. Survives session ends.
+const historyDir = path.join(switchHome, 'history');
 
 // Single-runner lock so a second `run` cannot fight the first over the login.
 const runLockFile = path.join(switchHome, 'run.lock');
@@ -99,6 +102,31 @@ const DEFAULTS = {
   // account is blocked for days even after its 5-hour window resets, so the
   // scheduler keeps it out of rotation until the weekly window frees.
   weeklyThresholdPct: 98,
+
+  // Proactive floor: switch once either window reaches this %, WITHOUT waiting
+  // for the hard threshold above. Moving at 90% leaves headroom so the swap and
+  // conversation-resume finish before the account hard-blocks mid-request.
+  proactiveThresholdPct: 90,
+  weeklyProactiveThresholdPct: 92,
+
+  // Predictive switch: if the burn-rate model (predict.js) projects the window
+  // will reach the hard threshold within this horizon, switch now even if still
+  // below the proactive floor — but only once past `predictFloorPct` (so a
+  // steep early spike doesn't cause a premature swap).
+  predictHorizonMs: 4 * 60 * 1000, // 4 minutes of runway
+  predictFloorPct: 70,
+
+  // Burn-rate fit window and confidence gate (see predict.js).
+  predictWindowMs: 90 * 60 * 1000, // regress over the last 90 minutes
+  predictMinPoints: 3,
+  predictMinSpanMs: 4 * 60 * 1000,
+
+  // How long per-account usage history is kept, and its per-account cap.
+  historyMaxAgeMs: 8 * 24 * 3600 * 1000, // a bit over the 7-day weekly window
+  historyMaxPoints: 1200,
+  // Don't append a history point unless usage moved or this much time passed —
+  // keeps the JSONL from growing on every 2s render while idle.
+  historyMinIntervalMs: 60 * 1000,
 
   // How often the runner re-reads the rate-limit state file.
   pollIntervalMs: 3000,
@@ -188,6 +216,7 @@ module.exports = {
   logFile,
   viewFile,
   clickFile,
+  historyDir,
   DEFAULTS,
   config,
 };

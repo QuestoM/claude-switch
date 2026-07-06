@@ -84,6 +84,42 @@ claude-switch run -- --continue
 
 **Resume on relaunch.** After a swap, `run` relaunches `claude` with the same arguments you passed. Add `-- --continue` (see above) so the new account picks the conversation back up instead of starting cold.
 
+## Transparent `claude` wrapper (never type `run`)
+
+If you don't want to type `claude-switch run`, install the wrapper once:
+
+```bash
+claude-switch wrap install     # adds a guarded `claude` function to ~/.zshrc
+claude-switch wrap status
+claude-switch wrap uninstall   # removes it, restoring your rc byte-for-byte
+```
+
+Now typing plain **`claude`** transparently runs the unattended loop, so a live
+session auto-switches accounts on limit (it relaunches with `--continue` to
+resume your conversation on the new account). The wrapper is a small,
+clearly-delimited block; a re-entry guard (`CLAUDE_SWITCH_ACTIVE`) makes nested
+`claude` calls run the plain binary, so nothing recurses. Open a new terminal
+(or `source ~/.zshrc`) after installing.
+
+## Predictive switching (cross-session)
+
+Every account accumulates a usage history at `~/.claude-switch/history/<id>.jsonl`
+that **survives session ends**, so claude-switch models each account's **burn
+rate** (%/hour) across conversations. From that it:
+
+- switches **proactively at ~90%** (`proactiveThresholdPct`) instead of waiting
+  to hard-block, and **earlier still** when the burn rate projects the cap
+  within a few minutes (`predictHorizonMs`) — "90% is the floor, prediction is
+  the better signal";
+- shows the estimate in `claude-switch list` and the statusline `full` view
+  (`⤳ burn 45%/h · ~13m to cap · 15% left`);
+- **preserves each account's estimate across a manual switch** — switch away
+  from an account and its last reset times and remaining % stay recorded, so you
+  still know where it stood.
+
+Tune any of it in `~/.claude-switch/config.json` (see the config keys in
+`src/config.js`).
+
 ## Watch service (hands-free, no wrapper)
 
 `run` wraps a single `claude`. If you would rather have swaps happen in the background for **every** session on the machine (including ones you started directly, not through `run`), install the watch service:
@@ -221,6 +257,10 @@ src/detect.js          rate-state evaluation (primary) + text fallback parsing
 src/statusline.js      statusLine relay + renderer + reversible settings.json install
 src/view.js            statusline view-mode state (compact | detail | full)
 src/clickserver.js     loopback click endpoint that cycles the view mode
+src/predict.js         burn-rate + time-to-cap projection (pure)
+src/history.js         per-account cross-session usage history (JSONL)
+src/estimate.js        ties history+predict into a durable per-account estimate
+src/shell.js           transparent `claude` wrapper install/uninstall
 src/runner.js          the unattended run loop
 src/service.js         headless watch loop + launchd user-agent management
 src/notify.js          best-effort resume message into live sessions (tmux/iTerm2/Terminal)

@@ -231,6 +231,8 @@ function buildContext() {
       available: vault.isAvailable(a, ctx.now),
       exhaustedUntil: a.exhaustedUntil,
     }));
+    const act = v.accounts.find((a) => a.id === v.activeId);
+    ctx.estimate = (act && act.estimate) || null;
   } catch (_) {}
   if (ctx.mode === 'full') {
     try {
@@ -329,6 +331,14 @@ function render(parsed, ctx, chained) {
   }
 
   if (ctx.mode === 'full') {
+    const est = ctx.estimate;
+    if (est && (est.burnFhPerHour != null || est.etaCapMs != null)) {
+      const parts = [];
+      if (est.burnFhPerHour != null) parts.push(`burn ${est.burnFhPerHour}%/h`);
+      if (est.etaCapMs != null) parts.push(`~${Math.round(est.etaCapMs / 60000)}m to cap`);
+      if (est.remainingPct != null) parts.push(`${Math.round(est.remainingPct)}% left`);
+      if (parts.length) lines.push(`⤳ ${parts.join(' · ')}`);
+    }
     if (ctx.accounts.length) {
       const parts = ctx.accounts.map((a) => {
         const mark = a.active ? '➤' : ' ';

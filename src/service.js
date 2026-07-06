@@ -19,6 +19,7 @@ const cfg = require('./config');
 const vault = require('./vault');
 const swap = require('./swap');
 const detect = require('./detect');
+const estimate = require('./estimate');
 const notify = require('./notify');
 const {
   log,
@@ -191,33 +192,36 @@ async function tickOnce(st, reconciler, c) {
 
   // Only sessions born after this account became active describe ITS windows.
   const attributable = samplesForActiveAccount(fresh, active.lastActivatedAt || 0, now);
+  if (attributable.length === 0) return;
 
-  let evalr = null;
-  for (const s of attributable) {
-    const e = detect.evaluateRateState(s);
-    if (e.exhausted) {
-      evalr = e;
-      break;
-    }
-  }
-  if (!evalr) return;
+  // Newest attributable sample drives history + the estimate. Recording here
+  // (the always-on watcher) is what makes prediction cross-session: every live
+  // `claude`, wrapped or not, feeds this one account-attributed trend.
+  const newest = attributable.reduce((a, b) => (b.ts > a.ts ? b : a));
+  estimate.record(active, newest, now);
+  vault.save(v);
 
-  const newUntil = evalr.resetsAtMs || now + c.fallbackWindowMs;
+  // Decide with the full signal set (hard / proactive-90% / burn-predicted).
+  const decision = detect.decideSwitch(newest, estimate.histories(active.id, now), now);
+  if (!decision.switch) return;
+
+  const newUntil = decision.resetsAtMs || now + c.fallbackWindowMs;
   // Log the hit once per window, not on every poll while it persists.
   const changed = Math.abs((active.exhaustedUntil || 0) - newUntil) > 60000;
   active.exhaustedUntil = newUntil;
   vault.save(v);
   if (changed) {
     const label =
-      evalr.reason === 'seven_day'
-        ? 'weekly limit'
-        : evalr.reason === 'five_hour'
-          ? '5h limit'
-          : `${evalr.reason} limit`;
+      decision.reason === 'seven_day' ? 'weekly limit' : '5h limit';
+    const how =
+      decision.mode === 'predicted'
+        ? `predicted to cap in ~${Math.round((decision.etaMs || 0) / 60000)}m`
+        : decision.mode === 'proactive'
+          ? 'proactive 90%'
+          : 'hard limit';
     logBoth(
-      `watch: active "${active.id}" hit ${label} (used ${evalr.blockingPct}%). Frees ${fmtWhen(
-        active.exhaustedUntil
-      )}.`
+      `watch: active "${active.id}" ${label} (used ${decision.blockingPct}%, ${how}). ` +
+        `Frees ${fmtWhen(active.exhaustedUntil)}.`
     );
   }
 

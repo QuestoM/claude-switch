@@ -200,6 +200,130 @@ function ok(name) {
   ok('notify.escapeAppleScript escapes quotes and backslashes');
 })();
 
+// --- predict: burn rate + projection ----------------------------------------
+(function predictTests() {
+  const predict = require('../src/predict');
+  const t0 = 1_700_000_000_000;
+  const H = predict.HOUR_MS;
+  // Linear 10%/hour burn: 20% at t0, 30% an hour later, 40% two hours later.
+  const series = [
+    { ts: t0, pct: 20 },
+    { ts: t0 + H, pct: 30 },
+    { ts: t0 + 2 * H, pct: 40 },
+  ];
+  const br = predict.burnRate(series, { windowMs: 6 * H, now: t0 + 2 * H });
+  assert(Math.abs(br.burnPctPerHour - 10) < 1e-6, 'burn rate is 10%/hour');
+  const capAt = predict.timeToPct(series, 100, { windowMs: 6 * H, now: t0 + 2 * H });
+  // From 40% at +2h, at 10%/h → 100% is 6h after the latest sample.
+  assert(Math.abs(capAt - (t0 + 8 * H)) < 1000, 'projects 100% six hours after last sample');
+
+  const proj = predict.project(series, { now: t0 + 2 * H, windowMs: 6 * H, minSpanMs: H });
+  assert(proj.confident, 'three points over two hours is confident');
+  assert(Math.abs(proj.remainingPct - 60) < 1e-6, 'remaining is 60%');
+
+  // A window reset (usage drops) must not yield a negative burn / bogus ETA.
+  const reset = predict.burnRate([{ ts: t0, pct: 90 }, { ts: t0 + H, pct: 5 }], { now: t0 + H });
+  assert(reset.burnPctPerHour === 0, 'declining usage clamps burn to 0');
+  assert(predict.timeToPct([{ ts: t0, pct: 90 }, { ts: t0 + H, pct: 5 }], 100, { now: t0 + H }) === null, 'flat/declining never reaches cap');
+
+  assert(predict.burnRate([{ ts: t0, pct: 50 }]) === null, 'one point is not enough');
+  ok('predict: burn rate, projection, reset-safety, confidence gating');
+})();
+
+// --- detect.decideSwitch: hard / proactive / predicted ----------------------
+(function decideTests() {
+  const now = 1_700_000_000_000;
+  const H = require('../src/predict').HOUR_MS;
+
+  // Below every threshold, no history → no switch.
+  const idle = detect.decideSwitch({ five_hour: { used_percentage: 40, resets_at: now / 1000 } }, null, now);
+  assert(idle.switch === false, '40% with no trend does not switch');
+
+  // Proactive floor at 90%.
+  const pro = detect.decideSwitch({ five_hour: { used_percentage: 91, resets_at: (now + H) / 1000 } }, null, now);
+  assert(pro.switch && pro.mode === 'proactive' && pro.reason === 'five_hour', '91% triggers proactive switch');
+  assert(pro.resetsAtMs === now + H, 'carries the real reset time');
+
+  // Hard threshold still wins its label at ≥95%.
+  const hard = detect.decideSwitch({ five_hour: { used_percentage: 97, resets_at: now / 1000 } }, null, now);
+  assert(hard.mode === 'hard', '97% is a hard trigger');
+
+  // Predicted: 78% now, burning ~10%/h → reaches 95% in ~1.7h, NOT within the
+  // 4-minute horizon, so no predicted switch. But a steep burn that reaches 95%
+  // within 4 min should trigger below the 90% floor.
+  const gentle = {
+    five_hour: [
+      { ts: now - 2 * H, pct: 58 },
+      { ts: now - H, pct: 68 },
+      { ts: now, pct: 78 },
+    ],
+  };
+  const g = detect.decideSwitch({ five_hour: { used_percentage: 78, resets_at: (now + H) / 1000 } }, gentle, now);
+  assert(g.switch === false, 'gentle burn far from cap does not pre-switch');
+
+  const steepPct = 88;
+  const steep = {
+    five_hour: [
+      { ts: now - 6 * 60000, pct: steepPct - 12 },
+      { ts: now - 3 * 60000, pct: steepPct - 6 },
+      { ts: now, pct: steepPct },
+    ],
+  }; // ~2%/min → hits 95% in ~3.5 min
+  const s = detect.decideSwitch({ five_hour: { used_percentage: steepPct, resets_at: (now + H) / 1000 } }, steep, now);
+  assert(s.switch && s.mode === 'predicted', 'steep burn near cap triggers a predicted switch below 90%');
+  assert(s.etaMs != null && s.etaMs <= 4 * 60000, 'predicted ETA is within the horizon');
+  ok('decideSwitch: proactive 90% floor, hard limit, and burn-predicted early switch');
+})();
+
+// --- history + estimate: cross-session persistence --------------------------
+(function historyEstimateTests() {
+  const history = require('../src/history');
+  const estimate = require('../src/estimate');
+  const now = 1_700_000_000_000;
+  const H = require('../src/predict').HOUR_MS;
+
+  const M = 60000;
+  history.record('acctA', { fh: 20, sd: 10 }, { now: now - 60 * M });
+  history.record('acctA', { fh: 40, sd: 12 }, { now: now - 30 * M });
+  history.record('acctA', { fh: 60, sd: 14 }, { now });
+  const ser = history.series('acctA', 'fh', { now });
+  assert(ser.length === 3 && ser[2].pct === 60, 'history persists a 3-point 5h series');
+
+  // Throttle: same value within the min interval is not appended.
+  const wrote = history.record('acctA', { fh: 60, sd: 14 }, { now: now + 1000 });
+  assert(wrote === false, 'throttled: unchanged value within interval is skipped');
+
+  const acct = { id: 'acctA' };
+  const est = estimate.record(acct, { five_hour: { used_percentage: 60, resets_at: (now + H) / 1000 }, seven_day: { used_percentage: 14, resets_at: (now + 5 * H) / 1000 } }, now + 2000);
+  assert(est.fhPct === 60 && est.remainingPct === 40, 'estimate carries usage + remaining');
+  assert(est.fhResetsAt === now + H, 'estimate carries the 5h reset time');
+  assert(est.burnFhPerHour != null && est.burnFhPerHour > 0, 'estimate carries a positive burn rate');
+  assert(acct.estimate === est, 'estimate is attached to the account object');
+  ok('history + estimate: cross-session series drives a durable per-account estimate');
+
+  history.drop('acctA');
+  assert(history.series('acctA', 'fh', { now }).length === 0, 'drop clears an account history');
+  ok('history.drop removes an account file');
+})();
+
+// --- shell wrapper install/uninstall ----------------------------------------
+(function shellTests() {
+  const shell = require('../src/shell');
+  const rc = path.join(tmp, 'rc-test');
+  fs.writeFileSync(rc, 'export FOO=1\nalias ll="ls -la"\n');
+  const orig = fs.readFileSync(rc, 'utf8');
+
+  // Simulate install/uninstall against this rc by using the pure helpers.
+  const withBlock = (orig.endsWith('\n') ? orig : orig + '\n') + '\n' + shell.block();
+  assert(shell.hasBlock(withBlock), 'block is detectable after insert');
+  assert(withBlock.includes('command claude-switch run'), 'wrapper calls the runner');
+  assert(withBlock.includes('CLAUDE_SWITCH_ACTIVE'), 'wrapper has the re-entry guard');
+  const restored = shell.withoutBlock(withBlock);
+  assert(restored === orig, 'uninstall restores the rc byte-for-byte');
+  assert(!shell.hasBlock(restored), 'no block remains after removal');
+  ok('shell wrapper: install adds a guarded block, uninstall restores exactly');
+})();
+
 // --- view mode cycling -------------------------------------------------------
 (function viewTests() {
   const view = require('../src/view');
@@ -256,12 +380,14 @@ function ok(name) {
   assert(/7d [▮▯]{8} 41% · resets \w{3} \d\d:\d\d/.test(detail), 'detail: 7d bar + weekday');
   ok('render detail: bars, percentages, exact reset times');
 
-  const full = statusline.render(parsed, { ...baseCtx, mode: 'full' }, null);
+  const estimate = { burnFhPerHour: 12.5, etaCapMs: 18 * 60000, remainingPct: 38 };
+  const full = statusline.render(parsed, { ...baseCtx, mode: 'full', estimate }, null);
   assert(full.includes('ctx 34%'), 'full: context usage on header');
   assert(full.includes('➤work ✓'), 'full: active available account');
   assert(/personal ✗ frees \d\d:\d\d/.test(full), 'full: exhausted account with free time');
   assert(full.includes('watcher: running'), 'full: watcher state');
-  ok('render full: accounts, watcher, context');
+  assert(full.includes('burn 12.5%/h') && full.includes('~18m to cap') && full.includes('38% left'), 'full: prediction line');
+  ok('render full: accounts, watcher, context, burn prediction');
 
   const chained = statusline.render(parsed, { ...baseCtx, mode: 'detail' }, 'MY OLD LINE');
   const cLines = chained.split('\n');

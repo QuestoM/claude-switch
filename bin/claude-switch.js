@@ -76,6 +76,16 @@ function cmdList() {
     process.stdout.write(
       ` ${active} ${a.id.padEnd(14)} ${creds.identityLabel(a.identity).padEnd(28)} ${avail}\n`
     );
+    const est = a.estimate;
+    if (est && (est.fhPct != null || est.sdPct != null)) {
+      const bits = [];
+      if (est.fhPct != null) bits.push(`5h ${Math.round(est.fhPct)}%`);
+      if (est.sdPct != null) bits.push(`7d ${Math.round(est.sdPct)}%`);
+      if (est.burnFhPerHour != null) bits.push(`burn ${est.burnFhPerHour}%/h`);
+      if (est.etaCapMs != null) bits.push(`~${Math.round(est.etaCapMs / 60000)}m to cap`);
+      const age = Math.round((now - (est.updatedAt || now)) / 60000);
+      process.stdout.write(`     └ ${bits.join(' · ')}${age > 1 ? ` (as of ${age}m ago)` : ''}\n`);
+    }
   }
 }
 
@@ -96,6 +106,11 @@ function cmdRemove(label) {
   const v = vault.load();
   if (!vault.removeAccount(v, label)) die(`No such account: "${label}"`);
   vault.save(v);
+  try {
+    require('../src/history').drop(label);
+  } catch (_) {
+    /* history cleanup is best-effort */
+  }
   process.stdout.write(`Removed "${label}".\n`);
 }
 
@@ -122,6 +137,8 @@ function help() {
       `  claude-switch statusline-status statusLine relay install state\n` +
       `  claude-switch sl [mode]         cycle/set statusline view (compact|detail|full);\n` +
       `                                  clicking the statusline does the same\n` +
+      `  claude-switch wrap install      make plain \`claude\` auto-switch (no need to type \`run\`)\n` +
+      `  claude-switch wrap uninstall    remove the transparent \`claude\` wrapper\n` +
       `  claude-switch help\n\n` +
       `Setup (once per account):\n` +
       `  claude              # log in via browser as account 1\n` +
@@ -195,6 +212,32 @@ function main() {
       return process.stdout.write(
         `installed: ${s.installed}\ncurrent: ${JSON.stringify(s.current)}\n`
       );
+    }
+    case 'wrap': {
+      const shell = require('../src/shell');
+      const sub = positional[1];
+      if (sub === 'install') {
+        const r = shell.install();
+        statusline.install(); // ensure the relay + service backbone is in place too
+        return process.stdout.write(
+          `Installed transparent \`claude\` wrapper into ${r.rc}.\n` +
+            `Open a new terminal (or run \`source ${r.rc}\`) and just type \`claude\` as usual —\n` +
+            `it now auto-switches accounts on limit. Undo any time with \`claude-switch wrap uninstall\`.\n`
+        );
+      }
+      if (sub === 'uninstall') {
+        const r = shell.uninstall();
+        return process.stdout.write(
+          r.removed
+            ? `Removed the \`claude\` wrapper from ${r.rc}. Open a new terminal to take effect.\n`
+            : `No wrapper found in ${r.rc}; nothing to remove.\n`
+        );
+      }
+      if (sub === 'status') {
+        const r = shell.status();
+        return process.stdout.write(`wrapper installed: ${r.installed} (${r.rc})\n`);
+      }
+      return die('Usage: claude-switch wrap <install|uninstall|status>');
     }
     case 'help':
     case '--help':
