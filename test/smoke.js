@@ -59,6 +59,23 @@ function ok(name) {
   assert(soon === now + 1000, 'soonestFree returns earliest window (C)');
   ok('all exhausted → null + soonestFree = earliest');
 
+  // soonest-freeing fallback: when all are exhausted, park on the one that
+  // frees first (excluding the current account).
+  const v3 = vault.emptyVault();
+  vault.upsertAccount(v3, 'A', { credentials: '{}', exhaustedUntil: now + 6 * 3600_000 }); // frees late
+  vault.upsertAccount(v3, 'B', { credentials: '{}', exhaustedUntil: now + 1 * 3600_000 }); // frees first
+  vault.upsertAccount(v3, 'C', { credentials: '{}', exhaustedUntil: now + 3 * 3600_000 });
+  v3.activeId = 'A';
+  assert(vault.pickNext(v3, { excludeId: 'A', now }) === null, 'all exhausted → no available pick');
+  const soonest = vault.soonestAccount(v3, { excludeId: 'A', now });
+  assert(soonest && soonest.id === 'B', 'soonestAccount returns the earliest-freeing account');
+  // From C (frees at +3h), the soonest OTHER is still B (+1h).
+  assert(vault.soonestAccount(v3, { excludeId: 'C', now }).id === 'B', 'soonest excludes the given id');
+  assert(vault.readActiveId() === null || typeof vault.readActiveId() === 'string', 'readActiveId returns a string or null');
+  vault.save(v3);
+  assert(vault.readActiveId() === 'A', 'vault.save writes the active-id pointer for O(1) reads');
+  ok('soonestAccount parks on the earliest-freeing account when none are free');
+
   // earliest-freed preference: the one freed longest ago wins.
   const v2 = vault.emptyVault();
   vault.upsertAccount(v2, 'X', { credentials: '{}', exhaustedUntil: now - 10_000 }); // freed 10s ago
@@ -293,17 +310,20 @@ function ok(name) {
   const wrote = history.record('acctA', { fh: 60, sd: 14 }, { now: now + 1000 });
   assert(wrote === false, 'throttled: unchanged value within interval is skipped');
 
-  const acct = { id: 'acctA' };
-  const est = estimate.record(acct, { five_hour: { used_percentage: 60, resets_at: (now + H) / 1000 }, seven_day: { used_percentage: 14, resets_at: (now + 5 * H) / 1000 } }, now + 2000);
+  const est = estimate.record('acctA', { five_hour: { used_percentage: 60, resets_at: (now + H) / 1000 }, seven_day: { used_percentage: 14, resets_at: (now + 5 * H) / 1000 } }, now + 2000);
   assert(est.fhPct === 60 && est.remainingPct === 40, 'estimate carries usage + remaining');
   assert(est.fhResetsAt === now + H, 'estimate carries the 5h reset time');
   assert(est.burnFhPerHour != null && est.burnFhPerHour > 0, 'estimate carries a positive burn rate');
-  assert(acct.estimate === est, 'estimate is attached to the account object');
-  ok('history + estimate: cross-session series drives a durable per-account estimate');
+  // Persisted to its OWN file (not the vault) so the hot path never rewrites vault.json.
+  const reloaded = estimate.load('acctA');
+  assert(reloaded && reloaded.fhPct === 60 && reloaded.fhResetsAt === now + H, 'estimate persists to a per-account file');
+  ok('history + estimate: cross-session series drives a durable, separately-stored estimate');
 
   history.drop('acctA');
+  estimate.drop('acctA');
   assert(history.series('acctA', 'fh', { now }).length === 0, 'drop clears an account history');
-  ok('history.drop removes an account file');
+  assert(estimate.load('acctA') === null, 'drop clears an account estimate');
+  ok('history.drop / estimate.drop remove an account’s files');
 })();
 
 // --- shell wrapper install/uninstall ----------------------------------------
@@ -399,6 +419,12 @@ function ok(name) {
   const noRate = statusline.render({ model: { id: 'claude-opus-4-8' } }, { ...baseCtx, mode: 'detail', accounts: [], url: null }, null);
   assert(noRate.split('\n').length === 1 && noRate.includes('claude-opus-4-8'), 'missing rate data degrades to header only');
   ok('render degrades safely without rate data / server / accounts');
+
+  // Capped account roster: with many accounts, show a slice + "+N more".
+  const many = Array.from({ length: 20 }, (_, i) => ({ id: `a${i}`, active: i === 0, available: i % 2 === 0, exhaustedUntil: i % 2 ? now + i * 60000 : null }));
+  const capped = statusline.render(parsed, { ...baseCtx, mode: 'full', accounts: many.slice(0, 6), moreAccounts: 14, estimate: null }, null);
+  assert(capped.includes('+14 more'), 'full: caps the account list and notes the remainder');
+  ok('render full: account list is capped for scale');
 
   const barfn = statusline.bar;
   assert(barfn(0) === '▯▯▯▯▯▯▯▯' && barfn(100) === '▮▮▮▮▮▮▮▮', 'bar bounds');

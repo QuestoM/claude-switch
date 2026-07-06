@@ -117,8 +117,32 @@ rate** (%/hour) across conversations. From that it:
   from an account and its last reset times and remaining % stay recorded, so you
   still know where it stood.
 
+When **no** account is free (e.g. every account is weekly-capped at once), it
+doesn't just give up: it parks on whichever account **frees soonest**, so you
+resume the moment a window opens (guarded by `parkSwitchMinGainMs` so it won't
+relaunch a session to save a few seconds).
+
 Tune any of it in `~/.claude-switch/config.json` (see the config keys in
 `src/config.js`).
+
+## Scale (hundreds to thousands of accounts)
+
+Nothing here assumes a handful of accounts. Usage estimates live in their own
+small per-account files under `~/.claude-switch/estimates/` — **not** in the
+credential vault — so the every-few-seconds estimate refresh never rewrites
+`vault.json`. The status line reads the active account from a tiny pointer file
+(O(1) per frame, no vault parse) and caps the `full`-view roster to a handful
+with a `· +N more` marker. Measured with 1000 accounts (a 2.3 MB vault): an
+estimate refresh is ~4 ms and touches only that account's file; a full status
+render is well under a millisecond.
+
+## License
+
+`claude-switch` is licensed under the **PolyForm Internal Use License 1.0.0**
+(see [`LICENSE.md`](LICENSE.md)). In short: you — or any company — may use and
+modify it for personal use and for internal business operations, including as an
+internal tool for a company's employees; you may **not** redistribute or sell it
+or offer it to third parties.
 
 ## Watch service (hands-free, no wrapper)
 

@@ -196,10 +196,11 @@ async function tickOnce(st, reconciler, c) {
 
   // Newest attributable sample drives history + the estimate. Recording here
   // (the always-on watcher) is what makes prediction cross-session: every live
-  // `claude`, wrapped or not, feeds this one account-attributed trend.
+  // `claude`, wrapped or not, feeds this one account-attributed trend. The
+  // estimate writes its own per-account file, so no vault rewrite on this hot
+  // path — the loop stays cheap with thousands of accounts.
   const newest = attributable.reduce((a, b) => (b.ts > a.ts ? b : a));
-  estimate.record(active, newest, now);
-  vault.save(v);
+  estimate.record(active.id, newest, now);
 
   // Decide with the full signal set (hard / proactive-90% / burn-predicted).
   const decision = detect.decideSwitch(newest, estimate.histories(active.id, now), now);
@@ -225,16 +226,30 @@ async function tickOnce(st, reconciler, c) {
     );
   }
 
-  const next = vault.pickNext(v, { excludeId: active.id });
+  let next = vault.pickNext(v, { excludeId: active.id });
   if (!next) {
-    const soon = vault.soonestFree(v, { excludeId: active.id });
-    if (now - st.lastNoAccountLogAt >= 60000) {
-      st.lastNoAccountLogAt = now;
+    // Nothing free yet. Park on whichever account frees SOONEST (if it beats the
+    // current one by a worthwhile margin) so we resume as early as possible.
+    const soonest = vault.soonestAccount(v, { excludeId: active.id });
+    const actUntil = active.exhaustedUntil || Infinity;
+    const gain = soonest ? actUntil - (soonest.exhaustedUntil || 0) : 0;
+    if (soonest && gain > c.parkSwitchMinGainMs) {
       logBoth(
-        `watch: no account available now. Soonest free: ${soon ? fmtWhen(soon) : 'unknown'}.`
+        `watch: no account free; parking on soonest-freeing "${soonest.id}" ` +
+          `(frees ${fmtWhen(soonest.exhaustedUntil)}, ${Math.round(gain / 60000)}m sooner than "${active.id}").`
       );
+      next = soonest;
+    } else {
+      if (now - st.lastNoAccountLogAt >= 60000) {
+        st.lastNoAccountLogAt = now;
+        const soon = vault.soonestFree(v, { excludeId: active.id });
+        logBoth(
+          `watch: no account available now. Soonest free: ${soon ? fmtWhen(soon) : 'unknown'}. ` +
+            `Already on the soonest-freeing account.`
+        );
+      }
+      return;
     }
-    return;
   }
 
   try {

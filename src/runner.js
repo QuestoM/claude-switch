@@ -272,14 +272,13 @@ async function run(forwardArgs) {
         // Feed the cross-session history + estimate, then decide with the full
         // signal set (hard / proactive-90% / burn-predicted).
         const nowTs = nowMs();
-        estimate.record(act, state, nowTs);
+        // Estimate persists to its own per-account file — no vault rewrite here,
+        // so the idle hot path stays cheap no matter how many accounts exist.
+        estimate.record(act.id, state, nowTs);
         const decision = detect.decideSwitch(state, estimate.histories(act.id, nowTs), nowTs);
-        if (!decision.switch) {
-          vault.save(v2); // persist the refreshed estimate even without a swap
-          return;
-        }
+        if (!decision.switch) return;
         act.exhaustedUntil = decision.resetsAtMs || nowTs + c.fallbackWindowMs;
-        vault.save(v2);
+        vault.save(v2); // state actually changed → persist the vault
         const label = decision.reason === 'seven_day' ? 'weekly limit' : '5h limit';
         const how =
           decision.mode === 'predicted'
@@ -291,15 +290,29 @@ async function run(forwardArgs) {
           `Active "${act.id}" ${label} (used ${decision.blockingPct}%, ${how}). Frees ${fmtWhen(act.exhaustedUntil)}.`
         );
 
-        const next = vault.pickNext(v2, { excludeId: act.id });
+        let next = vault.pickNext(v2, { excludeId: act.id });
         if (!next) {
-          const soon = vault.soonestFree(v2, { excludeId: act.id });
-          log(
-            `No account available now. Soonest free: ${soon ? fmtWhen(soon) : 'unknown'}. ` +
-              `Staying on "${act.id}"; Claude Code will show its own limit message.`
-          );
-          // Don't kill — let the user keep whatever they can until a window frees.
-          return;
+          // Nothing free yet. Park on whichever account frees SOONEST (if it
+          // beats the current one by a worthwhile margin) so we resume the
+          // moment a window opens instead of sitting on the latest-freeing one.
+          const soonest = vault.soonestAccount(v2, { excludeId: act.id });
+          const actUntil = act.exhaustedUntil || Infinity;
+          const gain = soonest ? actUntil - (soonest.exhaustedUntil || 0) : 0;
+          if (soonest && gain > c.parkSwitchMinGainMs) {
+            log(
+              `No account free; parking on soonest-freeing "${soonest.id}" ` +
+                `(frees ${fmtWhen(soonest.exhaustedUntil)}, ${Math.round(gain / 60000)}m before "${act.id}").`
+            );
+            next = soonest;
+          } else {
+            log(
+              `No account available now. Soonest free: ${
+                soonest ? fmtWhen(soonest.exhaustedUntil) : 'unknown'
+              }. Already on the soonest-freeing account; staying on "${act.id}".`
+            );
+            // Don't kill — this account frees first, so it's the best place to wait.
+            return;
+          }
         }
 
         pendingSwapId = next.id;

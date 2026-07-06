@@ -69,6 +69,7 @@ function cmdList() {
     return;
   }
   const now = nowMs();
+  const estimate = require('../src/estimate');
   process.stdout.write(`Accounts (${v.accounts.length}), policy=${cfg.config().selectionPolicy}:\n`);
   for (const a of v.accounts) {
     const active = a.id === v.activeId ? '➜' : ' ';
@@ -76,7 +77,7 @@ function cmdList() {
     process.stdout.write(
       ` ${active} ${a.id.padEnd(14)} ${creds.identityLabel(a.identity).padEnd(28)} ${avail}\n`
     );
-    const est = a.estimate;
+    const est = estimate.load(a.id);
     if (est && (est.fhPct != null || est.sdPct != null)) {
       const bits = [];
       if (est.fhPct != null) bits.push(`5h ${Math.round(est.fhPct)}%`);
@@ -108,8 +109,9 @@ function cmdRemove(label) {
   vault.save(v);
   try {
     require('../src/history').drop(label);
+    require('../src/estimate').drop(label);
   } catch (_) {
-    /* history cleanup is best-effort */
+    /* history/estimate cleanup is best-effort */
   }
   process.stdout.write(`Removed "${label}".\n`);
 }

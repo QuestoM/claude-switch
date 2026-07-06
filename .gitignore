@@ -11,11 +11,24 @@ node_modules/
 
 # Local runtime state / secrets — NEVER commit these.
 # claude-switch keeps its vault + logs under ~/.claude-switch (outside the repo),
-# but guard against accidental local copies:
+# but guard against accidental local copies (e.g. CLAUDE_SWITCH_DIR pointed here):
 .claude-switch/
 vault.json
 ratelimit.json
 switch.log
+service.log
+config.json
+view.json
+click.json
+active.json
 *.credentials.json
 *.blob
+rate/
+history/
+estimates/
+*.jsonl
+# Shell-rc backups the wrapper install may leave behind
+*.pre-claude-switch
+# Test scratch dirs
 scratch/
+/tmp/

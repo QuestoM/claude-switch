@@ -36,10 +36,12 @@ const {
 const vault = require('./vault');
 const view = require('./view');
 const clickserver = require('./clickserver');
+const estimate = require('./estimate');
 
 const PRUNE_MIN_INTERVAL_MS = 60 * 1000; // prune at most once a minute
 const SAMPLE_MAX_AGE_MS = 10 * 60 * 1000; // delete samples older than 10 minutes
 const REFRESH_INTERVAL_SEC = 2; // re-render cadence so clicks show fast
+const MAX_ACCOUNTS_SHOWN = 6; // cap the full-view account list (scales to 1000s)
 
 const BIN = path.resolve(__dirname, '..', 'bin', 'claude-switch.js');
 
@@ -213,6 +215,8 @@ function buildContext() {
     url: null,
     activeId: null,
     accounts: [],
+    moreAccounts: 0,
+    estimate: null,
     watcher: null,
     now: nowMs(),
   };
@@ -222,24 +226,48 @@ function buildContext() {
   try {
     ctx.url = clickserver.toggleUrl();
   } catch (_) {}
+  // Cheap on every frame: the active id from the pointer file (O(1)), and the
+  // active account's estimate from its own small file — no vault parse.
   try {
-    const v = vault.load();
-    ctx.activeId = v.activeId || null;
-    ctx.accounts = v.accounts.map((a) => ({
-      id: a.id,
-      active: a.id === v.activeId,
-      available: vault.isAvailable(a, ctx.now),
-      exhaustedUntil: a.exhaustedUntil,
-    }));
-    const act = v.accounts.find((a) => a.id === v.activeId);
-    ctx.estimate = (act && act.estimate) || null;
+    ctx.activeId = vault.readActiveId();
   } catch (_) {}
+  try {
+    if (ctx.activeId) ctx.estimate = estimate.load(ctx.activeId);
+  } catch (_) {}
+
+  // Only the full view needs the account roster; parse the vault only then, and
+  // show a capped slice (active + soonest-freeing) so 1000s of accounts don't
+  // flood the status bar.
   if (ctx.mode === 'full') {
+    try {
+      const v = vault.load();
+      if (!ctx.activeId) ctx.activeId = v.activeId || null;
+      const all = v.accounts.map((a) => ({
+        id: a.id,
+        active: a.id === v.activeId,
+        available: vault.isAvailable(a, ctx.now),
+        exhaustedUntil: a.exhaustedUntil,
+      }));
+      const ranked = rankAccounts(all);
+      ctx.accounts = ranked.slice(0, MAX_ACCOUNTS_SHOWN);
+      ctx.moreAccounts = Math.max(0, ranked.length - ctx.accounts.length);
+    } catch (_) {}
     try {
       ctx.watcher = watcherState();
     } catch (_) {}
   }
   return ctx;
+}
+
+/** Active first, then available, then exhausted by soonest reset. */
+function rankAccounts(accts) {
+  return accts.slice().sort((a, b) => {
+    if (a.active !== b.active) return a.active ? -1 : 1;
+    if (a.available !== b.available) return a.available ? -1 : 1;
+    const ea = a.exhaustedUntil == null ? Infinity : a.exhaustedUntil;
+    const eb = b.exhaustedUntil == null ? Infinity : b.exhaustedUntil;
+    return ea - eb;
+  });
 }
 
 /** launchd watcher state for the full view: 'running' | 'loaded' | 'off'. */
@@ -346,7 +374,9 @@ function render(parsed, ctx, chained) {
         const frees = fmtReset(a.exhaustedUntil / 1000, ctx.now);
         return `${mark}${a.id} ✗ frees ${frees || '?'}`;
       });
-      lines.push(parts.join(' · ').replace(/\s+·/g, ' ·').trim());
+      let line = parts.join(' · ').replace(/\s+·/g, ' ·').trim();
+      if (ctx.moreAccounts > 0) line += ` · +${ctx.moreAccounts} more`;
+      lines.push(line);
     }
     if (ctx.watcher) lines.push(`watcher: ${ctx.watcher}`);
   }

@@ -77,6 +77,14 @@ const clickFile = path.join(switchHome, 'click.json');
 // Per-account cross-session usage history (one JSONL file per account), the
 // raw material for burn-rate prediction. Survives session ends.
 const historyDir = path.join(switchHome, 'history');
+// Per-account estimate snapshots (one small JSON file per account). Kept OUT of
+// the credential vault so the hot path (an estimate refresh every few seconds)
+// never rewrites the big vault.json — this is what lets the tool scale to
+// hundreds/thousands of accounts.
+const estimatesDir = path.join(switchHome, 'estimates');
+// Tiny pointer to the active account id, so the status line can render its
+// header without parsing the whole vault on every frame.
+const activeFile = path.join(switchHome, 'active.json');
 
 // Single-runner lock so a second `run` cannot fight the first over the login.
 const runLockFile = path.join(switchHome, 'run.lock');
@@ -134,6 +142,11 @@ const DEFAULTS = {
   // After a swap, ignore rate signals for this long (prevents thrash while the
   // new account's first status update arrives).
   swapDebounceMs: 20000,
+
+  // When NO account is available, we "park" on whichever frees soonest — but
+  // only if it frees at least this much earlier than the current account, so we
+  // don't kill/relaunch a session to shave a few seconds.
+  parkSwitchMinGainMs: 2 * 60 * 1000,
 
   // After a swap, tell the user (and the resumed child) that an interruption
   // happened so they can pick up where they left off.
@@ -217,6 +230,8 @@ module.exports = {
   viewFile,
   clickFile,
   historyDir,
+  estimatesDir,
+  activeFile,
   DEFAULTS,
   config,
 };

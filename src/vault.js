@@ -47,6 +47,25 @@ function load() {
 function save(v) {
   ensureSwitchHome();
   writeJsonLocked(cfg.vaultFile, v);
+  // Mirror the active id into a tiny pointer file so hot readers (the status
+  // line, every frame) don't have to parse the whole vault just to know who's
+  // active — this keeps renders O(1) as the account count grows to thousands.
+  try {
+    writeJsonLocked(cfg.activeFile, { activeId: v.activeId || null, ts: nowMs() });
+  } catch (_) {
+    /* pointer is an optimization; never fail a save over it */
+  }
+}
+
+/** Read just the active account id cheaply (pointer file; no vault parse). */
+function readActiveId() {
+  try {
+    const p = readJsonOrNull(cfg.activeFile);
+    if (p && typeof p.activeId === 'string') return p.activeId;
+  } catch (_) {
+    /* fall through */
+  }
+  return null;
 }
 
 function getAccount(v, id) {
@@ -141,11 +160,28 @@ function soonestFree(v, { excludeId, now = nowMs() } = {}) {
   return min;
 }
 
+/**
+ * The account whose window frees SOONEST (smallest exhaustedUntil; an available
+ * account counts as 0 = already free), excluding `excludeId`. Used as the
+ * "least-bad" fallback when nothing is available yet: park on whichever account
+ * comes back first so we resume the moment it does. Returns the account or null.
+ */
+function soonestAccount(v, { excludeId, now = nowMs() } = {}) {
+  const pool = v.accounts.filter((a) => a.id !== excludeId);
+  let best = null;
+  for (const a of pool) {
+    const t = isAvailable(a, now) ? 0 : a.exhaustedUntil == null ? 0 : a.exhaustedUntil;
+    if (best == null || t < best.t) best = { a, t };
+  }
+  return best ? best.a : null;
+}
+
 module.exports = {
   VERSION,
   emptyVault,
   load,
   save,
+  readActiveId,
   getAccount,
   activeAccount,
   upsertAccount,
@@ -153,4 +189,5 @@ module.exports = {
   isAvailable,
   pickNext,
   soonestFree,
+  soonestAccount,
 };
