@@ -1,6 +1,6 @@
 # claude-switch
 
-Unattended multi-account switcher for the **Claude Code CLI**. It wraps `claude`, watches Claude Code's own **5-hour rate-limit data**, and instantly swaps to another of *your own* paid subscriptions — tracking **each account's reset window** so it always routes to one that's actually available. You log in through the browser **once per account**; after that it runs hands-free.
+Unattended multi-account switcher for the **Claude Code CLI**. It wraps `claude`, watches Claude Code's own **5-hour rate-limit data**, and instantly swaps to another of *your own* paid subscriptions - tracking **each account's reset window** so it always routes to one that's actually available. You log in through the browser **once per account**; after that it runs hands-free.
 
 This is a continuity tool for people who legitimately hold multiple subscriptions. It does not bypass or exceed any single account's entitlements.
 
@@ -20,8 +20,8 @@ Claude Code has no external usage API you can poll. But it **feeds structured ra
 `claude-switch run` installs a tiny **statusLine relay** that writes this data to `~/.claude-switch/ratelimit.json` and then chains to whatever status line you already had (or prints a minimal one). The runner watches that file. When the active account's 5-hour window crosses the threshold, it reads the **exact `resets_at`**, records it against that account, picks the next available account, stops `claude`, swaps the credentials, and relaunches.
 
 Two consequences:
-- We get the **precise reset time per account** — no fuzzy text parsing.
-- **No `node-pty` / native module** — the child `claude` runs with the real TTY (full TUI) and the trigger comes from the state file. `npm install` has **zero** dependencies and just works on any Node ≥ 18.
+- We get the **precise reset time per account** - no fuzzy text parsing.
+- **No `node-pty` / native module** - the child `claude` runs with the real TTY (full TUI) and the trigger comes from the state file. `npm install` has **zero** dependencies and just works on any Node ≥ 18.
 
 There's also a text-scraping fallback (`src/detect.js`) if the rate-limit data is ever absent.
 
@@ -30,8 +30,8 @@ There's also a text-scraping fallback (`src/detect.js`) if the rate-limit data i
 ## Security model (read this)
 
 - **The vault** (`~/.claude-switch/vault.json`) holds your accounts' long-lived refresh tokens. It is written **owner-only (`0600`)** inside a **`0700`** directory, and is **never logged**. Treat it as secret material and keep full-disk encryption on (**FileVault** / **BitLocker**).
-- **Reads never expose secrets.** Capturing the live blob reads it from the Keychain (`security … -w`, secret returns on stdout) or the creds file — never via the command line.
-- **macOS write caveat (honest):** writing the active credential to the Keychain uses `security add-generic-password -w <blob>`, which places the blob in the process arguments for the few milliseconds the command runs. `security` offers **no size-safe stdin path** for a multi-KB secret (its interactive `getpass` is capped by the terminal line length and silently truncates — verified). On a single-user machine this is a small, brief exposure; documented here rather than hidden. Windows/Linux writes go to a `0600` file (no argv exposure).
+- **Reads never expose secrets.** Capturing the live blob reads it from the Keychain (`security … -w`, secret returns on stdout) or the creds file - never via the command line.
+- **macOS write caveat (honest):** writing the active credential to the Keychain uses `security add-generic-password -w <blob>`, which places the blob in the process arguments for the few milliseconds the command runs. `security` offers **no size-safe stdin path** for a multi-KB secret (its interactive `getpass` is capped by the terminal line length and silently truncates - verified). On a single-user machine this is a small, brief exposure; documented here rather than hidden. Windows/Linux writes go to a `0600` file (no argv exposure).
 - **Every write is verified** by reading it back and comparing byte-for-byte; a mismatch **aborts loudly** instead of corrupting your login.
 - **The active `~/.claude/.credentials.json`** (Windows/Linux) is written `0600`. On macOS the active credential lives in the login Keychain, exactly where Claude Code keeps it.
 
@@ -118,11 +118,11 @@ rate** (%/hour) across conversations. From that it:
 
 - switches **proactively at ~90%** (`proactiveThresholdPct`) instead of waiting
   to hard-block, and **earlier still** when the burn rate projects the cap
-  within a few minutes (`predictHorizonMs`) — "90% is the floor, prediction is
+  within a few minutes (`predictHorizonMs`) - "90% is the floor, prediction is
   the better signal";
 - shows the estimate in `claude-switch list` and the statusline `full` view
   (`⤳ burn 45%/h · ~13m to cap · 15% left`);
-- **preserves each account's estimate across a manual switch** — switch away
+- **preserves each account's estimate across a manual switch** - switch away
   from an account and its last reset times and remaining % stay recorded, so you
   still know where it stood.
 
@@ -137,8 +137,8 @@ Tune any of it in `~/.claude-switch/config.json` (see the config keys in
 ## Scale (hundreds to thousands of accounts)
 
 Nothing here assumes a handful of accounts. Usage estimates live in their own
-small per-account files under `~/.claude-switch/estimates/` — **not** in the
-credential vault — so the every-few-seconds estimate refresh never rewrites
+small per-account files under `~/.claude-switch/estimates/` - **not** in the
+credential vault - so the every-few-seconds estimate refresh never rewrites
 `vault.json`. The status line reads the active account from a tiny pointer file
 (O(1) per frame, no vault parse) and caps the `full`-view roster to a handful
 with a `· +N more` marker. Measured with 1000 accounts (a 2.3 MB vault): an
@@ -148,7 +148,7 @@ render is well under a millisecond.
 ## License
 
 `claude-switch` is licensed under the **PolyForm Internal Use License 1.0.0**
-(see [`LICENSE.md`](LICENSE.md)). In short: you — or any company — may use and
+(see [`LICENSE.md`](LICENSE.md)). In short: you - or any company - may use and
 modify it for personal use and for internal business operations, including as an
 internal tool for a company's employees; you may **not** redistribute or sell it
 or offer it to third parties.
@@ -184,14 +184,14 @@ By design this means all sessions report their rate-limit numbers into `~/.claud
 The rendered status line has three view modes, cycled by **clicking it** in the
 Claude Code TUI (the text is an OSC 8 hyperlink; Claude Code handles the click):
 
-- `compact` — `⏻ Opus 4.8 · work · 5h 8% · 7d 41%`
-- `detail` (default) — adds one line per rate window with a usage bar and the
+- `compact` - `⏻ Opus 4.8 · work · 5h 8% · 7d 41%`
+- `detail` (default) - adds one line per rate window with a usage bar and the
   exact reset time: `5h ▮▯▯▯▯▯▯▯ 8% · resets 14:30`
-- `full` — adds context-window usage, every vault account with its
+- `full` - adds context-window usage, every vault account with its
   availability/free time, and the watcher state
 
 The click is served by a tiny loopback-only HTTP endpoint (`127.0.0.1`, random
-port, random token — spawned on demand, nothing listens externally). The mode
+port, random token - spawned on demand, nothing listens externally). The mode
 persists in `~/.claude-switch/view.json`. No mouse? `claude-switch sl` cycles
 the mode, `claude-switch sl full` pins one. If you chained a prior status line,
 it stays on top and the rich lines render beneath it.
@@ -227,18 +227,18 @@ claude-switch help
 
 ## How switching decides (the scheduler)
 
-Each account tracks `exhaustedUntil` (epoch ms when it becomes usable again). The tool watches **both** the 5-hour window and the **7-day (weekly)** window — the weekly cap is the binding constraint for heavy users, since a weekly-maxed account stays blocked for days even after its 5-hour window resets. An account is treated as exhausted if **either** window is over its threshold, and `exhaustedUntil` is set to the **later** of the blocking windows' resets. On a limit:
+Each account tracks `exhaustedUntil` (epoch ms when it becomes usable again). The tool watches **both** the 5-hour window and the **7-day (weekly)** window - the weekly cap is the binding constraint for heavy users, since a weekly-maxed account stays blocked for days even after its 5-hour window resets. An account is treated as exhausted if **either** window is over its threshold, and `exhaustedUntil` is set to the **later** of the blocking windows' resets. On a limit:
 
 1. The outgoing account's freshest token is **captured** (in case a refresh rotated it), then it's marked exhausted until the blocking window's `resets_at`.
 2. Among accounts whose window is **available now** (excluding the one just exhausted), it picks one by policy:
-   - `earliest-freed` (default) — the one freed longest ago (most likely to have a full window), or
+   - `earliest-freed` (default) - the one freed longest ago (most likely to have a full window), or
    - `round-robin`.
 3. It **never** jumps back to a still-recovering account just because it's #1. With 4 accounts it always lands on a live window.
 4. If *everything* is exhausted, it logs the soonest reset and stays put (Claude Code shows its own limit message) rather than dropping you.
 
 ## Keeping you logged in
 
-Claude Code auto-refreshes the access token using the long-lived refresh token, so persistence is essentially free. Because a refresh can **rotate** the stored blob, claude-switch re-captures the live token into the vault **right before switching away** (and via `claude-switch capture` any time) — so a rotated refresh token is never lost.
+Claude Code auto-refreshes the access token using the long-lived refresh token, so persistence is essentially free. Because a refresh can **rotate** the stored blob, claude-switch re-captures the live token into the vault **right before switching away** (and via `claude-switch capture` any time) - so a rotated refresh token is never lost.
 
 ---
 
@@ -263,7 +263,7 @@ Optional JSON at `~/.claude-switch/config.json` (merged over defaults):
 }
 ```
 
-Set `CLAUDE_CONFIG_DIR` if your Claude Code config dir isn't `~/.claude` — the tool honors it. Set `CLAUDE_SWITCH_DIR` to relocate the vault.
+Set `CLAUDE_CONFIG_DIR` if your Claude Code config dir isn't `~/.claude` - the tool honors it. Set `CLAUDE_SWITCH_DIR` to relocate the vault.
 
 ---
 
@@ -272,7 +272,7 @@ Set `CLAUDE_CONFIG_DIR` if your Claude Code config dir isn't `~/.claude` — the
 - **The credential format is internal/undocumented.** A future Claude Code update could change the Keychain service name, the file path, or the blob shape. Those constants live in `src/config.js` and the tool **fails loudly** if it can't find/parse them.
 - **The statusLine schema is likewise internal.** If Claude Code stops feeding `rate_limits`, the runner falls back to text scraping; keep `limitPatterns` current (near-misses are logged to `~/.claude-switch/switch.log`).
 - **Swapping mid-session restarts `claude`.** Use `claude-switch run -- --continue` to resume the conversation on the new account.
-- **Linux/Windows** store the active credential as a `0600` file (Claude Code's own format) — keep disk encryption on.
+- **Linux/Windows** store the active credential as a `0600` file (Claude Code's own format) - keep disk encryption on.
 - **There is one shared keychain login slot.** Every `claude` session on the machine reads the same stored login, so a swap affects **all** live sessions at once, not just one. That is why the resume message is typed into every live session, and why the reconciler keeps them converged.
 - **The vault holds long-lived refresh tokens.** Keep **FileVault** on; a rotated refresh token is re-captured before a swap so it is never lost.
 - **The resume notifier types into your terminals.** It only ever types the plain English resume message (never a token) into live interactive `claude` sessions, and support is best-effort per terminal (tmux, iTerm2, Terminal.app).
