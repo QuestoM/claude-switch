@@ -51,10 +51,19 @@ No compiler, no native modules.
 ## Install
 
 ```bash
+git clone https://github.com/QuestoM/claude-switch.git
 cd claude-switch
 npm install            # no dependencies; just sets up the bin
 npm link               # optional: gives you a global `claude-switch`
 # or run directly:     node bin/claude-switch.js <command>
+```
+
+Then, so plain `claude` auto-switches without typing anything special:
+
+```bash
+claude-switch wrap install     # makes `claude` transparently self-switch
+# and, for background switching across every session:
+claude-switch service install  # always-on watcher (macOS launchd)
 ```
 
 ## Setup (one-time per account)
