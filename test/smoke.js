@@ -432,6 +432,114 @@ function ok(name) {
   ok('usage bar renders within bounds');
 })();
 
+// --- busy: herdr / headless / transcript signals ----------------------------
+(function busyTests() {
+  const busy = require('../src/busy');
+
+  const herdrJson = JSON.stringify({
+    result: {
+      agents: [
+        { agent: 'claude', agent_status: 'idle', pane_id: 'w1:p1', name: 'a' },
+        { agent: 'claude', agent_status: 'working', pane_id: 'w2:p1', name: 'b' },
+        { agent: 'claude', agent_status: 'blocked', pane_id: 'w3:p1', name: 'c' },
+        { agent: 'codex', agent_status: 'working', pane_id: 'w4:p1', name: 'd' },
+        { agent_status: 'unknown', pane_id: 'w5:p1' },
+      ],
+    },
+  });
+  const agents = busy.parseHerdrAgents(herdrJson);
+  assert(agents.length === 5, 'every pane parsed');
+  const b = busy.herdrBusy(agents);
+  assert(b.length === 1 && b[0].id === 'w2:p1' && b[0].kind === 'herdr', 'only the working claude pane is busy');
+  assert(busy.parseHerdrAgents('not json') === null, 'garbage → null (herdr unavailable)');
+  ok('busy: herdr agent list → only working claude panes count');
+
+  const ps = [
+    '  100 01:23 claude -p say ok --output-format json',
+    '  101 00:05 /opt/homebrew/bin/claude --strict-mcp-config --mcp-config /x/.mcp.json --settings /x/settings.json -p hello',
+    '  102 1-02:03:04 claude',
+    '  103 00:01 node /x/bin/claude-switch.js statusline',
+    '  104 00:02 claude --print hi',
+    '  105 00:03 claude --resume abc -p "continue"',
+    '  106 00:03 /usr/bin/python3 -m ops.model_guard --hook',
+  ].join('\n');
+  const h = busy.parseHeadless(ps, { selfPid: -1 });
+  assert(h.map((x) => x.id).join(',') === '100,101,104,105', 'exactly the -p/--print claude rows: ' + h.map((x) => x.id));
+  assert(h[0].etimeMs === 83000, 'etime mm:ss parsed');
+  assert(busy.etimeToMs('1-02:03:04') === ((24 + 2) * 3600 + 3 * 60 + 4) * 1000, 'etime dd-hh:mm:ss parsed');
+  ok('busy: headless claude -p / --print processes found by argv, relays ignored');
+
+  const rec = (type, extra) => Object.assign({ type }, extra || {});
+  const turnEnd = rec('system', { subtype: 'turn_duration' });
+  const endTurn = rec('assistant', { message: { stop_reason: 'end_turn' } });
+  const toolUse = rec('assistant', { message: { stop_reason: 'tool_use' } });
+  const prompt = rec('user', { message: { content: 'do the thing' } });
+  const toolResult = rec('user', { message: { content: [{ type: 'tool_result' }] } });
+  const attach = rec('attachment', { attachment: { type: 'total_tokens_reminder' } });
+  const localEcho = rec('user', { message: { content: '<command-name>/login</command-name>' } });
+  const localCmd = rec('system', { subtype: 'local_command' });
+  const synthetic = rec('assistant', { message: { stop_reason: 'stop_sequence', model: '<synthetic>' } });
+
+  assert(busy.classifyTranscript([endTurn, turnEnd]) === 'idle', 'turn_duration → idle');
+  assert(busy.classifyTranscript([endTurn, turnEnd, attach]) === 'idle', 'trailing attachment ignored');
+  assert(busy.classifyTranscript([turnEnd, prompt, attach]) === 'working', 'prompt just submitted → working');
+  assert(busy.classifyTranscript([prompt, toolUse]) === 'working', 'assistant tool_use → working');
+  assert(busy.classifyTranscript([prompt, toolUse, toolResult]) === 'working', 'tool_result awaiting model → working');
+  assert(busy.classifyTranscript([prompt, endTurn]) === 'idle', 'assistant end_turn → idle even without turn_duration');
+  assert(busy.classifyTranscript([prompt, synthetic]) === 'idle', 'synthetic error reply ends the turn');
+  assert(busy.classifyTranscript([endTurn, turnEnd, localCmd, localEcho, localCmd]) === 'idle', '/login echo is not a turn');
+  assert(busy.classifyTranscript([]) === 'unknown', 'empty → unknown');
+  ok('busy: transcript tail classification (open turn vs idle vs local command echo)');
+})();
+
+// --- notify: message guard, screen classification, pane plan -----------------
+(function notifyPlanTests() {
+  const notify = require('../src/notify');
+  assert(notify.sanitizeMessage('...') === null, 'bare "..." is refused');
+  assert(notify.sanitizeMessage('') === null && notify.sanitizeMessage(null) === null, 'empty is refused');
+  assert(notify.sanitizeMessage('ok') === null, 'too short is refused');
+  assert(notify.sanitizeMessage('  Please   resume where you left off. ') === 'Please resume where you left off.', 'real sentence passes, whitespace collapsed');
+  assert(notify.sanitizeMessage('המשך מאיפה שעצרת בבקשה') !== null, 'hebrew sentence passes');
+  ok('notify.sanitizeMessage refuses "...", empty and too-short messages');
+
+  const cfgLike = require('../src/config').config();
+  const footer = (rc) => '  ⏻ Fable 5.1 · gmail-max' + ' '.repeat(40) + rc;
+  const screenFailed = ['some output', '❯', footer('/rc failed'), '  5h ▮▮ 26%'].join('\n');
+  const screenActive = ['⏺ Remote Control disconnected — run /remote-control', '❯ /remote-control', '  /remote-control is active', '❯', footer('/rc')].join('\n');
+  const screenNoRc = ['done.', '❯', footer('')].join('\n');
+  const screenDraft = ['❯ מה הלינק המלא לדשבורד?', footer('/rc failed')].join('\n');
+  const screenLimit = ["You've reached your usage limit · resets 13:00", '❯', footer('/rc')].join('\n');
+  const screenAuth = ['⎿  Unable to validate model: OAuth refresh token is no longer valid; run /login', '❯', footer('')].join('\n');
+
+  assert(notify.readRcState(screenFailed) === 'failed', 'footer /rc failed');
+  assert(notify.readRcState(screenActive) === 'active', 'repaired pane reads active despite old banner in scrollback');
+  assert(notify.readRcState(screenNoRc) === 'none', 'no marker → none');
+  const sFailed = notify.classifyScreen(screenFailed, cfgLike);
+  assert(sFailed.rcDisconnected && !sFailed.draft && !sFailed.limitBanner, 'failed rc, no draft');
+  assert(!notify.classifyScreen(screenActive, cfgLike).rcDisconnected, 'old banner text alone does not count');
+  assert(notify.classifyScreen(screenDraft, cfgLike).draft, 'draft detected in the live input box');
+  assert(notify.classifyScreen(screenLimit, cfgLike).limitBanner, 'limit banner detected');
+  assert(notify.classifyScreen(screenAuth, cfgLike).authError, 'auth error detected');
+  const screenStale = ['❯ /model', '⎿  Unable to validate model: OAuth refresh token is no longer valid; run /login', '❯ /login', '  Login successful', '❯ /model', '  Kept model', '❯', footer('/rc')].join('\n');
+  assert(!notify.classifyScreen(screenStale, cfgLike).authError, 'an auth error above a later prompt echo is stale and ignored');
+  ok('notify.classifyScreen: rc footer marker, draft, limit banner, auth error, stale scrollback ignored');
+
+  const plan = (status, text) => notify.planPane({ status, screen: notify.classifyScreen(text, cfgLike) });
+  assert(plan('idle', screenFailed).action === 'rc', 'idle + /rc failed → /remote-control');
+  assert(plan('idle', screenActive).action === 'skip', 'idle + rc active → nothing');
+  assert(plan('idle', screenNoRc).action === 'skip', 'clean idle pane → nothing (never a bare nudge)');
+  assert(plan('idle', screenDraft).action === 'skip' && plan('idle', screenDraft).reason === 'draft in input box', 'draft → never clobbered');
+  assert(plan('idle', screenLimit).action === 'resume', 'idle + limit banner → resume message');
+  assert(plan('idle', screenAuth).action === 'resume', 'idle + auth error → resume message');
+  assert(plan('working', screenLimit).action === 'skip' && plan('working', screenLimit).reason === 'working', 'working pane is never touched');
+  assert(plan('blocked', screenFailed).action === 'skip', 'blocked (permission prompt) pane is never touched');
+  ok('notify.planPane: resume only on banner/error, rc only on /rc failed, never idle-clean/working/draft');
+
+  assert(!notify.terminalResultOk({ status: 0, stdout: 'none\n' }), 'Terminal.app: clean exit without a tty match is NOT ok');
+  assert(notify.terminalResultOk({ status: 0, stdout: 'sent\n' }), 'Terminal.app: ok only when a tab matched');
+  ok('notify: Terminal.app backend no longer reports success without a match');
+})();
+
 // --- creds: token metadata + refresh through the OAuth client ----------------
 (async function refreshTests() {
   const creds = require('../src/creds');

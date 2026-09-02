@@ -4,28 +4,53 @@
  * Best-effort session notifier.
  *
  * Right after an account swap, live interactive `claude` sessions may be sitting
- * on a rate-limit error banner. This types a short English resume message into
- * each live session so it picks the work back up on the freshly-swapped account.
+ * on a rate-limit banner, or on an auth error from the old login. This types a
+ * short English resume message into exactly those sessions so they pick the work
+ * back up on the freshly-swapped account. It never types into a pane that is
+ * working, that holds a draft in its input box, or that shows a clean prompt.
  *
- * Delivery is best-effort across three terminals, tried in order per session:
- *   tmux (send-keys), iTerm2 (write text), Terminal.app (do script).
+ * Delivery backends, tried per session:
+ *   herdr     — the terminal workspace manager: `herdr agent list` names every
+ *               claude pane with its working/idle state, `herdr agent read`
+ *               shows its screen, `herdr agent prompt` submits text. Panes run
+ *               on herdr's own ptys, so the tty-based backends below can never
+ *               reach them; this is the only path that works under herdr.
+ *   tmux      — send-keys into the pane whose tty matches the process.
+ *   iTerm2    — write text into the session whose tty matches.
+ *   Terminal.app — do script in the tab whose tty matches (reports ok only
+ *               when a tab actually matched).
+ *
+ * Remote Control: Claude Code drops RC in every session when the signed-in
+ * account changes and shows "/rc failed". `reconnectRemoteControl()` sends
+ * `/remote-control` (a slash command; no model turn) into idle herdr panes
+ * that show the banner. Verified live: the footer flips back to "/rc".
+ *
  * Nothing here ever throws, and no token or secret value is ever read or typed.
  */
 
 const { spawnSync } = require('child_process');
+const cfg = require('./config');
+const busy = require('./busy');
+const { log } = require('./util');
 
 // Command fragments that mark a `claude` process we must NOT type into: the
 // background helpers, one-shot prints, and our own relay invocations.
 const EXCLUDE_MARKERS = ['--bg-', ' daemon ', '--print', ' -p ', '--resume-hook', 'statusline'];
 
+const RC_COMMAND = '/remote-control';
+
 /** Run an external command with a short timeout. Returns the spawnSync result. */
-function sh(cmd, args, input) {
-  return spawnSync(cmd, args, {
-    input: input == null ? undefined : input,
-    encoding: 'utf8',
-    timeout: 5000,
-    maxBuffer: 8 * 1024 * 1024,
-  });
+function sh(cmd, args, input, timeout = 5000) {
+  try {
+    return spawnSync(cmd, args, {
+      input: input == null ? undefined : input,
+      encoding: 'utf8',
+      timeout,
+      maxBuffer: 8 * 1024 * 1024,
+    });
+  } catch (e) {
+    return { error: e, status: -1, stdout: '', stderr: '' };
+  }
 }
 
 /** Blocking sleep without a busy loop (used between tmux keystroke and Enter). */
@@ -46,6 +71,18 @@ function escapeAppleScript(s) {
 function isRunning(name) {
   const r = sh('pgrep', ['-x', name]);
   return !!r && !r.error && r.status === 0;
+}
+
+/**
+ * The resume message must be a real sentence. Returns the trimmed message, or
+ * null when it is empty, shorter than `minLength`, or made only of
+ * punctuation/whitespace (so a degraded "..." can never be typed anywhere).
+ */
+function sanitizeMessage(message, minLength = cfg.config().notifyMinMessageLength || 8) {
+  const m = String(message == null ? '' : message).replace(/\s+/g, ' ').trim();
+  if (m.length < minLength) return null;
+  if (!/[A-Za-z0-9֐-׿]/.test(m)) return null; // needs at least one letter/digit
+  return m;
 }
 
 /**
@@ -80,7 +117,159 @@ function parseTargets(psOutput, { excludePids = [] } = {}) {
   return targets;
 }
 
-// --- Per-terminal delivery -------------------------------------------------
+// --- Screen classification (pure) --------------------------------------------
+
+function compile(patterns) {
+  return (patterns || []).map((p) => {
+    try {
+      return new RegExp(p, 'i');
+    } catch (_) {
+      return new RegExp(String(p).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
+    }
+  });
+}
+
+/**
+ * What a claude pane's visible screen says. Pure; exported for tests.
+ *   limitBanner    a rate-limit notice (config.limitPatterns)
+ *   authError      the session errored on the old login (config.authErrorPatterns)
+ *                  Both are looked for only in the region AFTER the last
+ *                  submitted prompt (the "❯ text" echo above the live box), so
+ *                  an error that scrolled past hours ago never triggers a
+ *                  resume turn in a pane that has long since moved on.
+ *   rcState        'failed' | 'active' | 'reconnecting' | 'none', read from the
+ *                  "/rc ..." marker Claude Code appends to the status line
+ *                  (the LAST such line; older banner text in the scrollback
+ *                  does not count, a repaired pane keeps the old banner visible)
+ *   rcDisconnected rcState === 'failed'
+ *   draft          the live input box holds unsent text
+ *   promptVisible  a prompt box was found at all
+ */
+function classifyScreen(text, config = cfg.config()) {
+  const t = String(text || '');
+  const any = (patterns) => compile(patterns).some((re) => re.test(t));
+  // The live input box is the LAST line starting with the prompt glyph; earlier
+  // "❯ ..." lines are echoes of already-submitted prompts in the scrollback.
+  const promptLines = t.split('\n').filter((l) => /^\s*❯/.test(l));
+  const last = promptLines.length ? promptLines[promptLines.length - 1] : null;
+  const draft = !!(last && last.replace(/^\s*❯/, '').trim().length > 0);
+  const rcState = readRcState(t);
+  const recent = recentRegion(t);
+  const anyRecent = (patterns) => compile(patterns).some((re) => re.test(recent));
+  return {
+    limitBanner: anyRecent(config.limitPatterns),
+    authError: anyRecent(config.authErrorPatterns),
+    rcState,
+    rcDisconnected: rcState === 'failed',
+    draft,
+    promptVisible: !!last,
+  };
+}
+
+/**
+ * The part of the screen that belongs to the LAST turn: everything after the
+ * last prompt echo ("❯ text" lines above the live input box). With fewer than
+ * two prompt lines visible the whole screen is used.
+ */
+function recentRegion(text) {
+  const lines = String(text || '').split('\n');
+  const idx = [];
+  lines.forEach((l, i) => {
+    if (/^\s*❯/.test(l)) idx.push(i);
+  });
+  if (idx.length < 2) return lines.join('\n');
+  const from = idx[idx.length - 2];
+  return lines.slice(from).join('\n');
+}
+
+/** The "/rc", "/rc failed", "/rc reconnecting" marker on the last line that carries one. */
+function readRcState(text) {
+  const lines = String(text || '').split('\n');
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const m = lines[i].match(/\/rc(?:\s+(failed|reconnecting))?\s*$/);
+    if (m) return m[1] || 'active';
+  }
+  return 'none';
+}
+
+/**
+ * Decide what to do with one pane. Pure; exported for tests.
+ *   { action: 'resume' | 'rc' | 'skip', reason }
+ */
+function planPane({ status, screen }, { wantResume = true, wantRc = true } = {}) {
+  if (status === 'working') return { action: 'skip', reason: 'working' };
+  if (status !== 'idle' && status !== 'done') return { action: 'skip', reason: `status ${status}` };
+  if (screen.draft) return { action: 'skip', reason: 'draft in input box' };
+  if (wantResume && (screen.limitBanner || screen.authError)) {
+    return { action: 'resume', reason: screen.limitBanner ? 'rate-limit banner' : 'auth error' };
+  }
+  if (wantRc && screen.rcDisconnected) return { action: 'rc', reason: 'remote control disconnected' };
+  return { action: 'skip', reason: 'clean idle pane' };
+}
+
+// --- herdr backend ------------------------------------------------------------
+
+function herdrRead(pane, config) {
+  const r = sh(config.herdrCommand || 'herdr', ['agent', 'read', pane, '--source', 'visible', '--lines', '80']);
+  if (!r || r.error || r.status !== 0) return null;
+  return r.stdout || '';
+}
+
+function herdrPrompt(pane, text, config) {
+  // No --wait: a slash command produces no agent state change and would
+  // report "stalled" even though it was delivered.
+  const r = sh(config.herdrCommand || 'herdr', ['agent', 'prompt', pane, text], undefined, 8000);
+  const ok = !!r && !r.error && r.status === 0 && !/"error"/.test(r.stdout || '');
+  return { ok, detail: ok ? 'sent' : ((r && (r.stdout || r.stderr)) || '').trim().slice(0, 160) };
+}
+
+/**
+ * Walk every claude pane under herdr and act per `planPane`. Returns
+ * [{ method:'herdr', pane, name, action, reason, ok, detail }]. `dryRun`
+ * plans without sending. `rcGate(pane)` (optional) can veto an RC resend
+ * (the watcher uses it for per-pane backoff).
+ */
+function notifyHerdr(message, { config = cfg.config(), dryRun = false, wantResume = true, wantRc = true, rcGate } = {}) {
+  const agents = busy.herdrAgents(config);
+  if (!agents) return null; // herdr not available
+  const report = [];
+  for (const a of agents) {
+    if (a.agent !== 'claude') continue;
+    const text = herdrRead(a.pane, config);
+    if (text == null) {
+      report.push({ method: 'herdr', pane: a.pane, name: a.name, action: 'skip', reason: 'read failed', ok: false });
+      continue;
+    }
+    const screen = classifyScreen(text, config);
+    const plan = planPane({ status: a.status, screen }, { wantResume: wantResume && !!message, wantRc });
+    if (plan.action === 'rc' && typeof rcGate === 'function' && !rcGate(a.pane)) {
+      report.push({ method: 'herdr', pane: a.pane, name: a.name, action: 'skip', reason: 'rc backoff', ok: true });
+      continue;
+    }
+    const row = { method: 'herdr', pane: a.pane, name: a.name, action: plan.action, reason: plan.reason, ok: true };
+    if (plan.action !== 'skip' && !dryRun) {
+      const text2 = plan.action === 'rc' ? RC_COMMAND : message;
+      const sent = herdrPrompt(a.pane, text2, config);
+      row.ok = sent.ok;
+      row.detail = sent.detail;
+    } else if (plan.action !== 'skip') {
+      row.detail = 'dry run';
+    }
+    report.push(row);
+  }
+  return report;
+}
+
+/**
+ * Re-establish Remote Control in idle herdr panes that show the disconnect
+ * banner. Returns the herdr report (or null without herdr).
+ */
+function reconnectRemoteControl({ config = cfg.config(), dryRun = false, rcGate } = {}) {
+  if (!config.remoteControlReconnect) return [];
+  return notifyHerdr(null, { config, dryRun, wantResume: false, wantRc: true, rcGate });
+}
+
+// --- tty-based backends (tmux / iTerm2 / Terminal.app) -------------------------
 
 /** tmux: match the target tty to a pane, type the message, then press Enter. */
 function attemptTmux(ttyDev, message) {
@@ -127,33 +316,59 @@ function attemptIterm(ttyDev, message) {
   return { method: 'iterm2', ok };
 }
 
-/** Terminal.app: run the message as a command in the tab whose tty matches. */
+/** Interpret Terminal.app's osascript result: ok only when a tab matched. Pure. */
+function terminalResultOk(r) {
+  return !!r && !r.error && r.status === 0 && /sent/.test(r.stdout || '');
+}
+
+/**
+ * Terminal.app: run the message as a command in the tab whose tty matches.
+ * Reports ok only when a tab actually matched: the old version returned ok on
+ * any clean osascript exit, which is how "notified 11/11" was logged while
+ * nothing had been typed (every claude ran on a herdr pty, no tab matched).
+ */
 function attemptTerminal(ttyDev, message) {
   const msg = escapeAppleScript(message);
   const tty = escapeAppleScript(ttyDev);
   const script = [
+    'set didSend to false',
     'tell application "Terminal"',
     '  repeat with w in windows',
     '    repeat with t in tabs of w',
     '      if (tty of t) is "' + tty + '" then',
     '        do script "' + msg + '" in t',
+    '        set didSend to true',
     '      end if',
     '    end repeat',
     '  end repeat',
     'end tell',
+    'if didSend then',
+    '  return "sent"',
+    'else',
+    '  return "none"',
+    'end if',
   ].join('\n');
   const r = sh('osascript', ['-e', script]);
-  const ok = !!r && !r.error && r.status === 0;
-  return { method: 'terminal', ok, detail: 'best-effort' };
+  return { method: 'terminal', ok: terminalResultOk(r) };
 }
 
 /**
- * Type `message` into every live interactive `claude` session on this machine.
- * Returns a report array of { pid, tty, method, ok, detail? } and never throws.
+ * Type `message` into live interactive `claude` sessions that need it.
+ * Under herdr only banner/errored idle panes are touched; elsewhere the
+ * tty-matched backends type into every live session (their screens cannot be
+ * read). Returns a report array and never throws. `dryRun` plans only.
  */
-function notifySessions(message, { excludePids = [] } = {}) {
+function notifySessions(message, { excludePids = [], config = cfg.config(), dryRun = false, rcGate } = {}) {
   const report = [];
+  const clean = sanitizeMessage(message, config.notifyMinMessageLength);
+  if (!clean) {
+    log(`notify: refused to send a degenerate resume message (${JSON.stringify(String(message).slice(0, 20))}).`);
+    return report;
+  }
   try {
+    const herdr = notifyHerdr(clean, { config, dryRun, wantResume: true, wantRc: !!config.remoteControlReconnect, rcGate });
+    if (herdr) return herdr; // herdr owns every pane on this machine
+
     const ps = sh('ps', ['-axo', 'pid=,tty=,command=']);
     const targets = parseTargets((ps && ps.stdout) || '', { excludePids });
     const iterm = isRunning('iTerm2');
@@ -163,21 +378,23 @@ function notifySessions(message, { excludePids = [] } = {}) {
       if (seen.has(t.tty)) continue;
       seen.add(t.tty);
       const ttyDev = '/dev/' + t.tty;
-
+      if (dryRun) {
+        report.push({ pid: t.pid, tty: t.tty, method: 'tty', ok: true, action: 'resume', detail: 'dry run' });
+        continue;
+      }
       let result = null;
-      const tmuxRes = attemptTmux(ttyDev, message);
+      const tmuxRes = attemptTmux(ttyDev, clean);
       if (tmuxRes.ok) result = tmuxRes;
       if (!result && iterm) {
-        const r = attemptIterm(ttyDev, message);
+        const r = attemptIterm(ttyDev, clean);
         if (r.ok) result = r;
       }
       if (!result && terminal) {
-        const r = attemptTerminal(ttyDev, message);
+        const r = attemptTerminal(ttyDev, clean);
         if (r.ok) result = r;
       }
       if (!result) result = { method: 'none', ok: false };
-
-      report.push(Object.assign({ pid: t.pid, tty: t.tty }, result));
+      report.push(Object.assign({ pid: t.pid, tty: t.tty, action: 'resume' }, result));
     }
   } catch (_) {
     /* notification is best-effort and must never break a swap */
@@ -185,8 +402,30 @@ function notifySessions(message, { excludePids = [] } = {}) {
   return report;
 }
 
+/** One-line summary of a report for logs. */
+function summarize(report) {
+  if (!report) return 'no backend';
+  const sent = report.filter((r) => r.action !== 'skip' && r.ok);
+  const resumed = sent.filter((r) => r.action === 'resume').length;
+  const rc = sent.filter((r) => r.action === 'rc').length;
+  const skipped = report.filter((r) => r.action === 'skip').length;
+  const failed = report.filter((r) => r.action !== 'skip' && !r.ok).length;
+  return `resumed ${resumed}, rc ${rc}, skipped ${skipped}, failed ${failed} of ${report.length}`;
+}
+
 module.exports = {
   notifySessions,
+  notifyHerdr,
+  reconnectRemoteControl,
+  summarize,
   parseTargets,
   escapeAppleScript,
+  // pure, for tests
+  sanitizeMessage,
+  classifyScreen,
+  readRcState,
+  recentRegion,
+  planPane,
+  terminalResultOk,
+  RC_COMMAND,
 };
