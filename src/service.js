@@ -120,14 +120,37 @@ function processStartMs(pid, now = nowMs()) {
  * account's exhaustion to another. Keep only samples whose reporting process
  * started after the activation floor (small slack for clock fuzz).
  */
-function samplesForActiveAccount(samples, activatedAtMs, now = nowMs()) {
+function samplesForActiveAccount(samples, activatedAtMs, now = nowMs(), { activityAt, bornAt } = {}) {
   const floor = (activatedAtMs || 0) - 5000;
+  const activity = typeof activityAt === 'function' ? activityAt : lastActivityMs;
+  const born_ = typeof bornAt === 'function' ? bornAt : (pid) => processStartMs(pid, now);
   return (samples || []).filter((s) => {
     if (!s || !s.ppid) return true; // no process info: cannot attribute, keep
-    const born = processStartMs(s.ppid, now);
+    // A window that already reset is an idle session's stale numbers, whatever
+    // account they came from.
+    const fh = s.five_hour;
+    if (fh && typeof fh.resets_at === 'number' && fh.resets_at * 1000 < now) return false;
+    const born = born_(s.ppid);
     if (born == null) return true; // unknown start time: keep
-    return born >= floor;
+    if (born >= floor) return true;
+    // Older session: Claude Code adopts the new keychain login on its next
+    // request, so once the session has talked to the API after the activation
+    // its numbers describe the ACTIVE account. The transcript's last write is
+    // that evidence; without it the sample still belongs to the previous login.
+    const seen = s.session_id ? activity(String(s.session_id)) : null;
+    return seen != null && seen >= (activatedAtMs || 0) + 2000;
   });
+}
+
+/** Last write time (epoch ms) of a session's transcript, or null. */
+function lastActivityMs(sessionId) {
+  try {
+    const r = busyMod.transcriptState(sessionId);
+    if (!r.path) return null;
+    return fs.statSync(r.path).mtimeMs;
+  } catch (_) {
+    return null;
+  }
 }
 
 /** Remove every file in `dir` (used to drop stale samples after a swap). */
@@ -687,4 +710,5 @@ module.exports = {
   gateSwap,
   isWatchCommand,
   freshState,
+  samplesForActiveAccount,
 };

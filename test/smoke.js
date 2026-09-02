@@ -516,6 +516,22 @@ function ok(name) {
   ok('service.isWatchCommand guards the lock against pid reuse');
 })();
 
+// --- service: sample attribution after a swap ------------------------------
+(function attributionTests() {
+  const service = require('../src/service');
+  const now = Date.now();
+  const activatedAt = now - 60000; // the login changed a minute ago
+  const mk = (sid, resetsInSec) => ({ ts: now, session_id: sid, ppid: process.pid, five_hour: { used_percentage: 5, resets_at: Math.round(now / 1000) + resetsInSec } });
+  // Every reporting process was born an hour before the activation (old sessions).
+  const activity = (sid) => ({ talked: activatedAt + 30000, silent: activatedAt - 3600000 })[sid] ?? null;
+  const kept = service.samplesForActiveAccount([mk('talked', 3600), mk('silent', 3600), mk('stale', -60), mk('unknown', 3600)], activatedAt, now, { activityAt: activity, bornAt: () => activatedAt - 3600000 });
+  const young = service.samplesForActiveAccount([mk('silent', 3600)], activatedAt, now, { activityAt: activity, bornAt: () => activatedAt + 1000 });
+  assert(young.length === 1, 'a session born after the activation always counts');
+  const ids = kept.map((s) => s.session_id).sort().join(',');
+  assert(ids === 'talked', 'only the old session that talked to the API after the swap counts: ' + ids);
+  ok('service.samplesForActiveAccount: adopted sessions count, silent and stale-window ones do not');
+})();
+
 // --- notify: message guard, screen classification, pane plan -----------------
 (function notifyPlanTests() {
   const notify = require('../src/notify');

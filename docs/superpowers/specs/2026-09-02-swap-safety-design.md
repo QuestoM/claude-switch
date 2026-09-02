@@ -54,3 +54,21 @@ The watcher also runs the RC pass every minute (with per-pane backoff 1, 5, 30 m
 ### What cannot be fixed here
 - Claude Code drops Remote Control on any account change; the new RC session belongs to the new account, so the phone must be signed into that account to see it.
 - A running interactive turn adopts the new keychain login on its next request (prompt cache is lost, usage moves to the new account). The idle gate avoids that in the normal case; the cap accepts it after 10 minutes rather than sit on a hard-blocked account.
+
+## Proof (run 2026-09-02, 13:11 to 13:15 local, watcher pid 4794 on the new code)
+
+| Step | Result |
+|---|---|
+| Baseline headless turn through Donna's wrapper on gmail-max | `stop_reason: end_turn`, session 853c293d |
+| Controlled busy turn: headless `claude -p` running a 45 s sleep (pid 6276) | started 13:12:02 |
+| `watch --once --dry-run` on an isolated copy of the state with a fake 99% sample | `hard limit` detected, candidate `netanel` verified `profile ok`, gate `deferred: headless claude running (6276)` plus 4 working panes; real keychain untouched |
+| `use netanel --wait --max-wait 90` | waited 111 s: through pid 6276 and through Donna's real Telegram turn (pid 8094, 13:12:50 to 13:14:25); then `idle cap (90s) reached` for the four interactive working panes; switched at 13:14:32 |
+| The controlled turn | exited on its own with `result: "finished"`, `is_error: false`, 55 s |
+| Two idle panes (w4:pC clean, wP:p1 with RC) before/after | identical except the account label in the status line; wP:p1 kept `/rc` (repaired by the pass 6 s after the swap) |
+| Bare `...` prompts typed anywhere after the marker | 0 across 10 transcripts touched in the window |
+| Synthetic error replies after the swap | 0 |
+| Headless turn through Donna's wrapper right after the swap, on netanel | `result: "ok"`, session 588840f8 |
+| Remote Control | repaired in the idle panes that had it (wP:p1, wR:p1); the pane with a draft in its input box (wV:p1) and the four working panes are left for the periodic pass |
+| Remaining 5h budget | netanel: new window, 1% used, resets 18:10; gmail-max: 69% used, resets 16:50. Stayed on netanel. |
+
+Also verified on the way: the OAuth refresh path rotated netanel's dormant token for real (`check --refresh netanel`, new expiry 21:03 local, profile ok afterwards) and rejected elishevap10 with 400, which marked it invalid.
