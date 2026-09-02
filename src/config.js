@@ -246,7 +246,9 @@ const DEFAULTS = {
     "reached your[\\w\\s-]*?usage limit",
     'usage limit reached',
     "you've reached your .*? limit",
+    "you've hit your .*?limit",
     'limit reached',
+    'limit will reset',
     "you're out of usage",
   ],
   resetAtPatterns: [
