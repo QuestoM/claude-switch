@@ -492,6 +492,30 @@ function ok(name) {
   ok('busy: transcript tail classification (open turn vs idle vs local command echo)');
 })();
 
+// --- service: the swap gate ---------------------------------------------------
+(function gateTests() {
+  const service = require('../src/service');
+  const c = { swapWaitForIdle: true, swapDeferMaxMs: 600000, swapDeferMaxHardMs: 90000, headlessWaitMaxMs: 7200000 };
+  const g = (busyList, headless, deferredMs, mode, cfgOverride) =>
+    service.gateSwap({ busy: busyList, headless, deferredMs, mode, config: Object.assign({}, c, cfgOverride || {}) });
+  const pane = { kind: 'herdr', id: 'w1:p1' };
+  const head = { kind: 'headless', id: 4242 };
+
+  assert(g([], [], 0, 'predicted').proceed, 'idle → proceed');
+  assert(!g([pane], [], 1000, 'predicted').proceed, 'interactive turn → wait');
+  assert(g([pane], [], 600001, 'predicted').proceed, 'interactive cap reached → proceed');
+  assert(!g([pane], [], 60000, 'hard').proceed && g([pane], [], 90000, 'hard').proceed, 'hard mode uses the short cap');
+  assert(!g([pane, head], [head], 600001, 'hard').proceed, 'headless outranks every interactive cap');
+  assert(g([head], [head], 7200000, 'hard').proceed, 'headless runaway cap → proceed (logged by caller)');
+  assert(g([pane], [], 0, 'hard', { swapWaitForIdle: false }).proceed, 'gate off → proceed');
+  ok('service.gateSwap: idle / interactive cap / hard cap / headless never / runaway cap');
+
+  assert(service.isWatchCommand('node /x/bin/claude-switch.js watch'), 'our watcher matches');
+  assert(!service.isWatchCommand('/usr/bin/python3 -m ops.watchdog'), 'a watchdog is not our watcher');
+  assert(!service.isWatchCommand('node /x/bin/claude-switch.js statusline'), 'the relay is not the watcher');
+  ok('service.isWatchCommand guards the lock against pid reuse');
+})();
+
 // --- notify: message guard, screen classification, pane plan -----------------
 (function notifyPlanTests() {
   const notify = require('../src/notify');
@@ -649,6 +673,38 @@ function ok(name) {
   assert(acted.length === 1 && acted[0].id === 'due' && acted[0].refreshed, 'only the due dormant account is refreshed: ' + JSON.stringify(acted));
   ok('health.keepDormantAlive: refreshes only due, dormant, not-recently-tried accounts');
 })().catch((e) => { process.stderr.write('FAIL healthTests: ' + e.stack + '\n'); process.exit(1); });
+
+// --- service.tickOnce: dry run never touches the keychain, records the gate ---
+(async function tickDryRunTest() {
+  const service = require('../src/service');
+  const cfgMod = require('../src/config');
+  const rateDir = cfgMod.rateDir;
+  fs.mkdirSync(rateDir, { recursive: true });
+  const now = Date.now();
+  const v = vault.emptyVault();
+  const blob = JSON.stringify({ claudeAiOauth: { accessToken: 'a', refreshToken: 'r', expiresAt: now + 3600000 } });
+  vault.upsertAccount(v, 'X', { credentials: blob, lastActivatedAt: now - 3600000 });
+  vault.upsertAccount(v, 'Y', { credentials: blob, lastActivatedAt: now - 7200000 });
+  v.activeId = 'X';
+  vault.save(v);
+  fs.writeFileSync(
+    path.join(rateDir, 's1.json'),
+    JSON.stringify({ ts: now, session_id: 's1', five_hour: { used_percentage: 99, resets_at: Math.round(now / 1000) + 3600 }, seven_day: { used_percentage: 10, resets_at: Math.round(now / 1000) + 86400 } })
+  );
+  const c = Object.assign({}, cfgMod.config(), { dryRun: true, verifyBeforeSwap: false, remoteControlReconnect: false, dormantCheckIntervalMs: 1e12, swapDeferMaxHardMs: 0, headlessWaitMaxMs: 0 });
+  const st = service.freshState();
+  st.lastDormantCheckAt = now;
+  const summary = await service.tickOnce(st, null, c);
+  assert(summary.decision && summary.decision.mode === 'hard', 'hard limit detected from the sample: ' + JSON.stringify(summary.decision));
+  assert(summary.next === 'Y', 'Y is the candidate');
+  assert(summary.action === 'dry-run', 'with zero caps the dry run proceeds whatever is busy: ' + summary.action);
+  assert(summary.gate && typeof summary.gate.reason === 'string', 'gate result recorded');
+  const after = vault.load();
+  assert(after.activeId === 'X', 'dry run left the active account alone');
+  assert(vault.getAccount(after, 'X').exhaustedUntil > now, 'the exhausted window was still recorded');
+  fs.unlinkSync(path.join(rateDir, 's1.json'));
+  ok('service.tickOnce dry run: decides, gates, records, never swaps');
+})().catch((e) => { process.stderr.write('FAIL tickDryRunTest: ' + e.stack + '\n'); process.exit(1); });
 
 // --- click server round-trip -------------------------------------------------
 (async function clickServerTest() {

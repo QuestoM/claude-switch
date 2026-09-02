@@ -21,6 +21,8 @@ const swap = require('./swap');
 const detect = require('./detect');
 const estimate = require('./estimate');
 const notify = require('./notify');
+const health = require('./health');
+const busyMod = require('./busy');
 const {
   log,
   nowMs,
@@ -44,7 +46,7 @@ function delay(ms) {
 function logBoth(msg) {
   log(msg);
   try {
-    process.stderr.write(msg + '\n');
+    process.stderr.write(`[${new Date().toISOString()}] ${msg}\n`);
   } catch (_) {
     /* ignore a broken stderr */
   }
@@ -164,14 +166,109 @@ function freshSamples(samples, now, config, lastSwapAt = 0) {
 
 // --- watch loop ------------------------------------------------------------
 
+/** Is a pid one of OUR watch processes (guards the lock against pid reuse)? */
+function isWatchProcess(pid) {
+  if (!isAlive(pid)) return false;
+  const r = run('ps', ['-o', 'command=', '-p', String(pid)]);
+  if (r.status !== 0) return true; // cannot tell: assume it is (safe side)
+  return isWatchCommand(r.stdout);
+}
+
+/** Pure: does a ps command line look like `... claude-switch.js watch`? */
+function isWatchCommand(cmdline) {
+  const s = String(cmdline || '');
+  return /claude-switch(\.js)?\b/.test(s) && /\bwatch\b/.test(s);
+}
+
+function dryRunEnabled(c) {
+  return !!(c && c.dryRun) || /^(1|true|yes)$/i.test(String(process.env.CLAUDE_SWITCH_DRY_RUN || ''));
+}
+
 /**
- * One poll of the watch loop. Reads state through `st` (a mutable object with
- * lastSwapAt / lastNoAccountLogAt) so the caller can carry it across ticks.
+ * Pure swap gate (exported for tests). Given the busy assessment and how long
+ * the swap has already been deferred, say whether to proceed now.
+ *   { proceed, reason }
+ *   - nothing busy                                → proceed
+ *   - a headless `claude -p` is running            → wait (never swap under it)
+ *                                                    unless past headlessWaitMaxMs
+ *   - interactive turns running                    → wait until the cap
+ *                                                    (swapDeferMaxMs, or the
+ *                                                    shorter swapDeferMaxHardMs
+ *                                                    when already hard-blocked)
+ */
+function gateSwap({ busy, headless, deferredMs, mode, config }) {
+  if (!config.swapWaitForIdle) return { proceed: true, reason: 'idle gate off' };
+  if (!busy.length) return { proceed: true, reason: 'idle' };
+  if (headless.length) {
+    if (deferredMs >= config.headlessWaitMaxMs) {
+      return { proceed: true, reason: `headless wait cap (${Math.round(deferredMs / 60000)}m) reached` };
+    }
+    return { proceed: false, reason: `headless claude running (${headless.map((h) => h.id).join(',')})` };
+  }
+  const cap = mode === 'hard' ? config.swapDeferMaxHardMs : config.swapDeferMaxMs;
+  if (deferredMs >= cap) return { proceed: true, reason: `idle cap (${Math.round(cap / 1000)}s) reached` };
+  return { proceed: false, reason: `${busy.length} busy session(s)` };
+}
+
+/** Per-pane backoff for /remote-control resends: 1m, 5m, 30m, then stop. */
+function makeRcGate(st, c, now) {
+  return (pane) => {
+    const rec = st.rcAttempts.get(pane) || { n: 0, nextAt: 0 };
+    if (now < rec.nextAt) return false;
+    const steps = c.rcRetryBackoffMs || [60000, 300000, 1800000];
+    if (rec.n >= steps.length) return false;
+    rec.nextAt = now + steps[Math.min(rec.n, steps.length - 1)];
+    rec.n += 1;
+    st.rcAttempts.set(pane, rec);
+    return true;
+  };
+}
+
+/** Forget backoff for panes that no longer show the banner (report says skip/clean). */
+function settleRcAttempts(st, report) {
+  for (const r of report || []) {
+    if (r.action === 'skip' && r.reason === 'clean idle pane') st.rcAttempts.delete(r.pane);
+  }
+}
+
+/**
+ * Re-run /remote-control where Claude Code dropped it. Runs right after a
+ * swap and on a periodic pass (a manual /login drops RC too). Cheap: a few
+ * local herdr socket calls; no-op without herdr or when disabled.
+ */
+function rcPass(st, c, now, { dryRun = false, force = false } = {}) {
+  if (!c.remoteControlReconnect) return null;
+  if (!force && now - st.lastRcPassAt < c.rcReconcileIntervalMs) return null;
+  st.lastRcPassAt = now;
+  let report = null;
+  try {
+    report = notify.reconnectRemoteControl({ config: c, dryRun, rcGate: makeRcGate(st, c, now) });
+  } catch (e) {
+    logBoth(`watch: rc pass error: ${e.message}`);
+    return null;
+  }
+  if (!report) return null;
+  settleRcAttempts(st, report);
+  const sent = report.filter((r) => r.action === 'rc' && r.ok);
+  if (sent.length) {
+    logBoth(
+      `watch: ${dryRun ? 'DRY RUN: would re-run' : 're-ran'} ${notify.RC_COMMAND} in ${sent.length} pane(s): ` +
+        sent.map((r) => r.pane).join(', ')
+    );
+  }
+  return report;
+}
+
+/**
+ * One poll of the watch loop. Reads state through `st` (a mutable object
+ * carried across ticks). Returns a small summary of what it decided, for
+ * `watch --once` and tests.
  */
 async function tickOnce(st, reconciler, c) {
+  const summary = { action: 'none' };
   // A wrapped `run` holds swap authority while it is alive; stay out of its way.
   const runLock = readJsonOrNull(cfg.runLockFile);
-  if (runLock && runLock.pid && isAlive(runLock.pid)) return;
+  if (runLock && runLock.pid && isAlive(runLock.pid)) return Object.assign(summary, { action: 'run-lock' });
 
   // Keep the shared keychain login converged (the reconciler self-throttles).
   if (reconciler) {
@@ -183,16 +280,32 @@ async function tickOnce(st, reconciler, c) {
   }
 
   const now = nowMs();
+  const dryRun = dryRunEnabled(c);
+
+  // Periodic housekeeping: keep dormant logins alive, repair Remote Control.
+  if (now - st.lastDormantCheckAt >= c.dormantCheckIntervalMs) {
+    st.lastDormantCheckAt = now;
+    try {
+      if (!dryRun) {
+        const acted = await health.keepDormantAlive(vault.load(), { now, config: c });
+        if (acted.length) summary.dormant = acted;
+      }
+    } catch (e) {
+      logBoth(`watch: dormant refresh error: ${e.message}`);
+    }
+  }
+  rcPass(st, c, now, { dryRun });
+
   const fresh = freshSamples(readSamples(cfg.rateDir), now, c, st.lastSwapAt);
-  if (fresh.length === 0) return;
+  if (fresh.length === 0) return summary;
 
   const v = vault.load();
   const active = vault.activeAccount(v);
-  if (!active) return;
+  if (!active) return summary;
 
   // Only sessions born after this account became active describe ITS windows.
   const attributable = samplesForActiveAccount(fresh, active.lastActivatedAt || 0, now);
-  if (attributable.length === 0) return;
+  if (attributable.length === 0) return summary;
 
   // Newest attributable sample drives history + the estimate. Recording here
   // (the always-on watcher) is what makes prediction cross-session: every live
@@ -204,7 +317,14 @@ async function tickOnce(st, reconciler, c) {
 
   // Decide with the full signal set (hard / proactive-90% / burn-predicted).
   const decision = detect.decideSwitch(newest, estimate.histories(active.id, now), now);
-  if (!decision.switch) return;
+  if (!decision.switch) {
+    if (st.deferral) {
+      logBoth(`watch: "${active.id}" recovered (${decision.usedPct == null ? '?' : newest.five_hour.used_percentage}%); swap no longer needed.`);
+      st.deferral = null;
+    }
+    return summary;
+  }
+  summary.decision = decision;
 
   const newUntil = decision.resetsAtMs || now + c.fallbackWindowMs;
   // Log the hit once per window, not on every poll while it persists.
@@ -212,8 +332,7 @@ async function tickOnce(st, reconciler, c) {
   active.exhaustedUntil = newUntil;
   vault.save(v);
   if (changed) {
-    const label =
-      decision.reason === 'seven_day' ? 'weekly limit' : '5h limit';
+    const label = decision.reason === 'seven_day' ? 'weekly limit' : '5h limit';
     const how =
       decision.mode === 'predicted'
         ? `predicted to cap in ~${Math.round((decision.etaMs || 0) / 60000)}m`
@@ -226,7 +345,17 @@ async function tickOnce(st, reconciler, c) {
     );
   }
 
-  let next = vault.pickNext(v, { excludeId: active.id });
+  // Pick a target whose stored login actually works (dead ones are marked and
+  // skipped; see health.js).
+  let next = null;
+  try {
+    const picked = await health.ensureCandidate(v, { excludeId: active.id, now, verify: c.verifyBeforeSwap });
+    next = picked.account;
+    summary.checked = picked.checked;
+  } catch (e) {
+    logBoth(`watch: candidate check error: ${e.message}`);
+    next = vault.pickNext(v, { excludeId: active.id, now });
+  }
   if (!next) {
     // Nothing free yet. Park on whichever account frees SOONEST (if it beats the
     // current one by a worthwhile margin) so we resume as early as possible.
@@ -248,15 +377,58 @@ async function tickOnce(st, reconciler, c) {
             `Already on the soonest-freeing account.`
         );
       }
-      return;
+      return Object.assign(summary, { action: 'no-account' });
     }
+  }
+  summary.next = next.id;
+
+  // Never break a running turn: defer while anything is mid-turn (herdr
+  // "working" panes, headless `claude -p`, open-turn transcripts), up to a cap.
+  const assessment = busyMod.assess({ config: c, now });
+  if (!st.deferral || st.deferral.targetId !== next.id) {
+    st.deferral = { since: now, targetId: next.id, lastLogAt: 0 };
+  }
+  const deferredMs = now - st.deferral.since;
+  const gate = gateSwap({
+    busy: assessment.busy,
+    headless: assessment.headless,
+    deferredMs,
+    mode: decision.mode,
+    config: c,
+  });
+  summary.busy = assessment.busy;
+  summary.gate = gate;
+  if (!gate.proceed) {
+    if (now - st.deferral.lastLogAt >= c.deferLogIntervalMs) {
+      st.deferral.lastLogAt = now;
+      logBoth(
+        `watch: swap "${active.id}" -> "${next.id}" deferred ${Math.round(deferredMs / 1000)}s: ${gate.reason}` +
+          ` [${busyMod.describe(assessment.busy)}]`
+      );
+    }
+    return Object.assign(summary, { action: 'deferred' });
+  }
+  if (deferredMs > 0 && gate.reason !== 'idle') {
+    logBoth(`watch: swapping after ${Math.round(deferredMs / 1000)}s of deferral: ${gate.reason}.`);
+  }
+  st.deferral = null;
+
+  if (dryRun) {
+    logBoth(`watch: DRY RUN: would swap "${active.id}" -> "${next.id}" now (${gate.reason}); keychain untouched.`);
+    try {
+      const report = notify.notifySessions(c.notifyMessage, { config: c, dryRun: true });
+      logBoth(`watch: DRY RUN: notifier plan: ${notify.summarize(report)}.`);
+      summary.notify = report;
+    } catch (_) {}
+    st.lastSwapAt = now; // debounce as if swapped, so a dry run does not spin
+    return Object.assign(summary, { action: 'dry-run' });
   }
 
   try {
     swap.applyAccount(v, next.id);
   } catch (e) {
     logBoth(`watch: swap to "${next.id}" FAILED: ${e.message}`);
-    return;
+    return Object.assign(summary, { action: 'swap-failed', error: e.message });
   }
   st.lastSwapAt = nowMs();
   // Drop every stale sample so the fresh account is not judged by old numbers.
@@ -264,25 +436,53 @@ async function tickOnce(st, reconciler, c) {
 
   if (c.notifyOnSwap) {
     try {
-      const report = notify.notifySessions(c.notifyMessage, { excludePids: [] });
-      const sent = report.filter((r) => r.ok).length;
-      logBoth(`watch: swapped to "${next.id}"; notified ${sent}/${report.length} live session(s).`);
+      const report = notify.notifySessions(c.notifyMessage, { config: c, rcGate: makeRcGate(st, c, nowMs()) });
+      logBoth(`watch: swapped to "${next.id}"; notifier: ${notify.summarize(report)}.`);
+      summary.notify = report;
     } catch (e) {
       logBoth(`watch: swapped to "${next.id}"; notify error: ${e.message}`);
     }
   } else {
     logBoth(`watch: swapped to "${next.id}".`);
   }
+  // Claude Code notices the new login within seconds and drops Remote Control;
+  // the next periodic pass repairs it. Force one pass soon after the swap.
+  st.lastRcPassAt = nowMs() - c.rcReconcileIntervalMs + 15000;
+  return Object.assign(summary, { action: 'swapped' });
+}
+
+function freshState() {
+  return {
+    lastSwapAt: 0,
+    lastNoAccountLogAt: 0,
+    lastDormantCheckAt: 0,
+    lastRcPassAt: 0,
+    deferral: null,
+    rcAttempts: new Map(),
+  };
 }
 
 /** The headless monitor loop. Installed as the launchd agent's entry point. */
-async function watch() {
+async function watch({ once = false, dryRun = false } = {}) {
   const c = cfg.config();
+  if (dryRun) c.dryRun = true;
   ensureSwitchHome();
 
+  if (once) {
+    // A single evaluated tick (used for proofs and debugging). Does not take
+    // the lock; with --dry-run it never touches the keychain.
+    const st = freshState();
+    st.lastDormantCheckAt = nowMs(); // one tick: skip the dormant sweep
+    const reconciler = c.dryRun ? null : safeReconciler();
+    const summary = await tickOnce(st, reconciler, c);
+    return summary;
+  }
+
   // Single instance: refuse to start if a live watcher already holds the lock.
+  // The pid is checked against its command line, so a reused pid (some other
+  // process that inherited the number after a reboot) cannot block us.
   const existing = readJsonOrNull(cfg.watchLockFile);
-  if (existing && existing.pid && existing.pid !== process.pid && isAlive(existing.pid)) {
+  if (existing && existing.pid && existing.pid !== process.pid && isWatchProcess(existing.pid)) {
     logBoth(`watch: already running (pid ${existing.pid}); exiting.`);
     process.exit(1);
     return;
@@ -311,16 +511,12 @@ async function watch() {
   process.on('SIGINT', () => onSignal('SIGINT'));
   process.on('SIGTERM', () => onSignal('SIGTERM'));
 
-  // The reconciler lives in a sibling module; degrade gracefully if it is absent.
-  let reconciler = null;
-  try {
-    reconciler = require('./reconcile').createReconciler({});
-  } catch (e) {
-    logBoth(`watch: reconciler unavailable (${e.message}); continuing without it.`);
-  }
-
-  const st = { lastSwapAt: 0, lastNoAccountLogAt: 0 };
-  logBoth(`watch: started (pid ${process.pid}). poll=${c.pollIntervalMs}ms`);
+  const reconciler = safeReconciler();
+  const st = freshState();
+  logBoth(
+    `watch: started (pid ${process.pid}). poll=${c.pollIntervalMs}ms idle-gate=${c.swapWaitForIdle ? 'on' : 'off'}` +
+      ` verify=${c.verifyBeforeSwap ? 'on' : 'off'} rc=${c.remoteControlReconnect ? 'on' : 'off'}${dryRunEnabled(c) ? ' DRY RUN' : ''}`
+  );
 
   while (!stopped) {
     try {
@@ -331,6 +527,16 @@ async function watch() {
     await delay(c.pollIntervalMs);
   }
   releaseLock();
+}
+
+/** The reconciler lives in a sibling module; degrade gracefully if it is absent. */
+function safeReconciler() {
+  try {
+    return require('./reconcile').createReconciler({});
+  } catch (e) {
+    logBoth(`watch: reconciler unavailable (${e.message}); continuing without it.`);
+    return null;
+  }
 }
 
 // --- launchd agent management ----------------------------------------------
@@ -473,8 +679,12 @@ module.exports = {
   serviceInstall,
   serviceUninstall,
   serviceStatus,
+  tickOnce,
   // exported for tests / reuse
   freshSamples,
   renderPlist,
   readSamples,
+  gateSwap,
+  isWatchCommand,
+  freshState,
 };
