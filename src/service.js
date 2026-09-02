@@ -233,9 +233,15 @@ function gateSwap({ busy, headless, deferredMs, mode, config }) {
   return { proceed: false, reason: `${busy.length} busy session(s)` };
 }
 
-/** Per-pane backoff for /remote-control resends: 1m, 5m, 30m, then stop. */
-function makeRcGate(st, c, now) {
+/**
+ * Per-pane gate for /remote-control resends: backoff 1m, 5m, 30m, then stop;
+ * and a pane where the command did not restore Remote Control under the
+ * current login is left alone until the login changes again or its footer
+ * changes (a retry would only type into it once a minute for nothing).
+ */
+function makeRcGate(st, c, now, activeId) {
   return (pane) => {
+    if (st.rcGiveUp.get(pane) === (activeId || '')) return false;
     const rec = st.rcAttempts.get(pane) || { n: 0, nextAt: 0 };
     if (now < rec.nextAt) return false;
     const steps = c.rcRetryBackoffMs || [60000, 300000, 1800000];
@@ -247,10 +253,18 @@ function makeRcGate(st, c, now) {
   };
 }
 
-/** Forget backoff for panes that no longer show the banner (report says skip/clean). */
-function settleRcAttempts(st, report) {
+/**
+ * Bookkeeping after a pass: forget backoff for panes whose footer is clean
+ * again; remember panes where the command did not help (keyed by the login
+ * it failed under).
+ */
+function settleRcAttempts(st, report, activeId) {
   for (const r of report || []) {
-    if (r.action === 'skip' && r.reason === 'clean idle pane') st.rcAttempts.delete(r.pane);
+    if (r.action === 'skip' && r.reason === 'clean idle pane') {
+      st.rcAttempts.delete(r.pane);
+      st.rcGiveUp.delete(r.pane);
+    }
+    if (r.action === 'rc' && !r.ok && r.rcAfter === 'failed') st.rcGiveUp.set(r.pane, activeId || '');
   }
 }
 
@@ -259,25 +273,30 @@ function settleRcAttempts(st, report) {
  * swap and on a periodic pass (a manual /login drops RC too). Cheap: a few
  * local herdr socket calls; no-op without herdr or when disabled.
  */
-function rcPass(st, c, now, { dryRun = false, force = false } = {}) {
+function rcPass(st, c, now, { dryRun = false, force = false, deps } = {}) {
   if (!c.remoteControlReconnect) return null;
   if (!force && now - st.lastRcPassAt < c.rcReconcileIntervalMs) return null;
   st.lastRcPassAt = now;
+  const activeId = vault.readActiveId() || '';
   let report = null;
   try {
-    report = notify.reconnectRemoteControl({ config: c, dryRun, rcGate: makeRcGate(st, c, now) });
+    report = notify.reconnectRemoteControl({ config: c, dryRun, rcGate: makeRcGate(st, c, now, activeId), deps });
   } catch (e) {
     logBoth(`watch: rc pass error: ${e.message}`);
     return null;
   }
   if (!report) return null;
-  settleRcAttempts(st, report);
+  settleRcAttempts(st, report, activeId);
   const sent = report.filter((r) => r.action === 'rc' && r.ok);
   if (sent.length) {
     logBoth(
       `watch: ${dryRun ? 'DRY RUN: would re-run' : 're-ran'} ${notify.RC_COMMAND} in ${sent.length} pane(s): ` +
         sent.map((r) => r.pane).join(', ')
     );
+  }
+  const gaveUp = report.filter((r) => r.action === 'rc' && !r.ok && r.rcAfter === 'failed');
+  for (const r of gaveUp) {
+    logBoth(`watch: ${notify.RC_COMMAND} did not restore Remote Control in ${r.pane} under "${activeId}"; leaving it alone until the login changes.`);
   }
   return report;
 }
@@ -459,7 +478,7 @@ async function tickOnce(st, reconciler, c) {
 
   if (c.notifyOnSwap) {
     try {
-      const report = notify.notifySessions(c.notifyMessage, { config: c, rcGate: makeRcGate(st, c, nowMs()) });
+      const report = notify.notifySessions(c.notifyMessage, { config: c, rcGate: makeRcGate(st, c, nowMs(), next.id) });
       logBoth(`watch: swapped to "${next.id}"; notifier: ${notify.summarize(report)}.`);
       summary.notify = report;
     } catch (e) {
@@ -482,6 +501,7 @@ function freshState() {
     lastRcPassAt: 0,
     deferral: null,
     rcAttempts: new Map(),
+    rcGiveUp: new Map(),
   };
 }
 
@@ -711,4 +731,5 @@ module.exports = {
   isWatchCommand,
   freshState,
   samplesForActiveAccount,
+  rcPass,
 };

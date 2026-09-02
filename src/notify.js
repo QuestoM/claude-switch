@@ -304,13 +304,24 @@ function herdrPrompt(pane, text, config) {
  * plans without sending. `rcGate(pane)` (optional) can veto an RC resend
  * (the watcher uses it for per-pane backoff).
  */
-function notifyHerdr(message, { config = cfg.config(), dryRun = false, wantResume = true, wantRc = true, rcGate } = {}) {
-  const agents = busy.herdrAgents(config);
+function notifyHerdr(
+  message,
+  { config = cfg.config(), dryRun = false, wantResume = true, wantRc = true, rcGate, deps = {} } = {}
+) {
+  // Every side effect is injectable so the flow can be tested without herdr.
+  const listAgents = deps.agents ? () => deps.agents : () => busy.herdrAgents(config);
+  const read = deps.read || ((pane) => herdrRead(pane, config));
+  const prompt = deps.prompt || ((pane, text) => herdrPrompt(pane, text, config));
+  const confirm = deps.confirmIdle || ((pane) => confirmIdle(pane, config));
+  const pause = deps.sleep || sleepMs;
+  const verifyDelayMs = config.rcVerifyDelayMs == null ? 6000 : config.rcVerifyDelayMs;
+
+  const agents = listAgents();
   if (!agents) return null; // herdr not available
   const report = [];
   for (const a of agents) {
     if (a.agent !== 'claude') continue;
-    const text = herdrRead(a.pane, config);
+    const text = read(a.pane);
     if (text == null) {
       report.push({ method: 'herdr', pane: a.pane, name: a.name, action: 'skip', reason: 'read failed', ok: false });
       continue;
@@ -323,15 +334,27 @@ function notifyHerdr(message, { config = cfg.config(), dryRun = false, wantResum
     }
     const row = { method: 'herdr', pane: a.pane, name: a.name, action: plan.action, reason: plan.reason, ok: true };
     if (plan.action !== 'skip' && !dryRun) {
-      const idle = confirmIdle(a.pane, config);
+      const idle = confirm(a.pane);
       if (!idle.ok) {
         report.push(Object.assign(row, { action: 'skip', reason: idle.reason }));
         continue;
       }
       const text2 = plan.action === 'rc' ? RC_COMMAND : message;
-      const sent = herdrPrompt(a.pane, text2, config);
+      const sent = prompt(a.pane, text2);
       row.ok = sent.ok;
       row.detail = sent.detail;
+      if (plan.action === 'rc' && sent.ok && verifyDelayMs > 0) {
+        // Did it work? A session whose Remote Control cannot be re-established
+        // under this login (seen live) keeps showing "/rc failed"; report that
+        // so the caller stops retrying instead of typing into it every minute.
+        pause(verifyDelayMs);
+        const after = readRcState(read(a.pane) || '');
+        row.rcAfter = after;
+        if (after === 'failed') {
+          row.ok = false;
+          row.detail = 'still failed after ' + RC_COMMAND;
+        }
+      }
     } else if (plan.action !== 'skip') {
       row.detail = 'dry run';
     }
@@ -344,9 +367,9 @@ function notifyHerdr(message, { config = cfg.config(), dryRun = false, wantResum
  * Re-establish Remote Control in idle herdr panes that show the disconnect
  * banner. Returns the herdr report (or null without herdr).
  */
-function reconnectRemoteControl({ config = cfg.config(), dryRun = false, rcGate } = {}) {
+function reconnectRemoteControl({ config = cfg.config(), dryRun = false, rcGate, deps } = {}) {
   if (!config.remoteControlReconnect) return [];
-  return notifyHerdr(null, { config, dryRun, wantResume: false, wantRc: true, rcGate });
+  return notifyHerdr(null, { config, dryRun, wantResume: false, wantRc: true, rcGate, deps });
 }
 
 // --- tty-based backends (tmux / iTerm2 / Terminal.app) -------------------------

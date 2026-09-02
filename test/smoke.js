@@ -590,6 +590,45 @@ function ok(name) {
   ok('notify: Terminal.app backend no longer reports success without a match');
 })();
 
+// --- rc pass: verify the outcome, give up per pane and login ------------------
+(function rcPassTests() {
+  const service = require('../src/service');
+  const notify = require('../src/notify');
+  const cfgLike = Object.assign({}, require('../src/config').config(), { remoteControlReconnect: true, rcReconcileIntervalMs: 0, rcVerifyDelayMs: 1 });
+  const footer = (rc) => '  ⏻ Fable 5.1 · x' + ' '.repeat(40) + rc;
+  const failedScreen = ['done.', '❯', footer('/rc failed')].join('\n');
+  const okScreen = ['done.', '❯', footer('/rc')].join('\n');
+  let screen = failedScreen;
+  const sent = [];
+  const deps = {
+    agents: [{ pane: 'w9:p1', status: 'idle', name: 'nine', cwd: '/', agent: 'claude' }],
+    read: () => screen,
+    prompt: (pane, text) => { sent.push(pane + ' ' + text); return { ok: true, detail: 'sent' }; },
+    confirmIdle: () => ({ ok: true, reason: 'stable idle' }),
+    sleep: () => {},
+  };
+  const st = service.freshState();
+  let now = 1_800_000_000_000;
+  // 1st pass: idle + /rc failed → /remote-control sent; footer still failed → reported as not ok.
+  let rep = service.rcPass(st, cfgLike, now, { deps });
+  assert(sent.length === 1 && /remote-control/.test(sent[0]), 'first pass sends the command');
+  assert(rep[0].action === 'rc' && rep[0].ok === false && rep[0].rcAfter === 'failed', 'outcome verified: still failed');
+  // 2nd pass a minute later (backoff would allow it): pane is given up under this login.
+  now += 61000;
+  rep = service.rcPass(st, cfgLike, now, { deps });
+  assert(sent.length === 1, 'no retry into a pane where the command did not help');
+  assert(rep[0].action === 'skip' && rep[0].reason === 'rc backoff', 'gated out: ' + JSON.stringify(rep[0]));
+  // Success case: footer flips to active → ok, and a clean pane clears the marks.
+  const st2 = service.freshState();
+  screen = failedScreen;
+  const deps2 = Object.assign({}, deps, { read: () => (sent.length >= 2 ? okScreen : failedScreen) });
+  rep = service.rcPass(st2, cfgLike, now, { deps: deps2 });
+  assert(sent.length === 2 && rep[0].action === 'rc' && rep[0].ok === true && rep[0].rcAfter === 'active', 'restored RC is reported ok: ' + JSON.stringify(rep[0]));
+  rep = service.rcPass(st2, cfgLike, now + 61000, { deps: deps2 });
+  assert(rep[0].action === 'skip' && rep[0].reason === 'clean idle pane' && !st2.rcGiveUp.has('w9:p1'), 'clean footer afterwards → nothing more, marks cleared');
+  ok('rc pass: verifies the footer after /remote-control, gives up per pane+login, clears on success');
+})();
+
 // --- creds: token metadata + refresh through the OAuth client ----------------
 (async function refreshTests() {
   const creds = require('../src/creds');

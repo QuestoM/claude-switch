@@ -224,6 +224,9 @@ const DEFAULTS = {
   remoteControlReconnect: true,
   rcReconcileIntervalMs: 60 * 1000,
   rcRetryBackoffMs: [60 * 1000, 5 * 60 * 1000, 30 * 60 * 1000],
+  // After sending /remote-control, re-read the footer this much later; a pane
+  // still on "/rc failed" is left alone until the login changes again.
+  rcVerifyDelayMs: 6000,
   rcDisconnectedPatterns: ['Remote Control disconnected', '/rc failed'],
 
   // Text on a pane's screen that means the session errored on the old login.
