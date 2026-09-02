@@ -143,6 +143,9 @@ function compile(patterns) {
  *                  does not count, a repaired pane keeps the old banner visible)
  *   rcDisconnected rcState === 'failed'
  *   draft          the live input box holds unsent text
+ *   spinner        Claude Code's activity line is on screen ("✻ Thinking… (12s · ↓ 1k tokens)",
+ *                  "⏺ Running 2 shell commands…", "esc to interrupt"): the turn
+ *                  is in progress whatever herdr's momentary status says
  *   promptVisible  a prompt box was found at all
  */
 function classifyScreen(text, config = cfg.config()) {
@@ -162,8 +165,23 @@ function classifyScreen(text, config = cfg.config()) {
     rcState,
     rcDisconnected: rcState === 'failed',
     draft,
+    spinner: hasSpinner(t),
     promptVisible: !!last,
   };
+}
+
+/**
+ * Is Claude Code's activity line on screen? While a turn runs the TUI shows a
+ * glyph + gerund + ellipsis + elapsed time ("✻ Seasoning… (1m 23s · ↓ 1.8k tokens)"),
+ * or "⏺ Running N shell commands…", or "esc to interrupt". A finished turn's
+ * summary ("✻ Baked for 55m · done 1:23 PM") has no "(" after the ellipsis.
+ */
+function hasSpinner(text) {
+  const t = String(text || '');
+  if (/esc to interrupt/i.test(t)) return true;
+  if (/^\s*[✻✽✶✳✢⏺·]\s+\S[^\n]*…\s*\(/m.test(t)) return true;
+  if (/^\s*⏺\s+Running\b[^\n]*…\s*$/m.test(t)) return true;
+  return false;
 }
 
 /**
@@ -196,9 +214,11 @@ function readRcState(text) {
  * Decide what to do with one pane. Pure; exported for tests.
  *   { action: 'resume' | 'rc' | 'skip', reason }
  */
-function planPane({ status, screen }, { wantResume = true, wantRc = true } = {}) {
+function planPane({ status, screen, turnOpen = false }, { wantResume = true, wantRc = true } = {}) {
   if (status === 'working') return { action: 'skip', reason: 'working' };
   if (status !== 'idle' && status !== 'done') return { action: 'skip', reason: `status ${status}` };
+  if (screen.spinner) return { action: 'skip', reason: 'working (activity line on screen)' };
+  if (turnOpen) return { action: 'skip', reason: 'working (open turn in transcript)' };
   if (screen.draft) return { action: 'skip', reason: 'draft in input box' };
   if (wantResume && (screen.limitBanner || screen.authError)) {
     return { action: 'resume', reason: screen.limitBanner ? 'rate-limit banner' : 'auth error' };
@@ -213,6 +233,61 @@ function herdrRead(pane, config) {
   const r = sh(config.herdrCommand || 'herdr', ['agent', 'read', pane, '--source', 'visible', '--lines', '80']);
   if (!r || r.error || r.status !== 0) return null;
   return r.stdout || '';
+}
+
+/** { status, seq } from `herdr agent get`, or null. */
+function herdrGet(pane, config) {
+  const r = sh(config.herdrCommand || 'herdr', ['agent', 'get', pane]);
+  if (!r || r.error || r.status !== 0) return null;
+  try {
+    const a = JSON.parse(r.stdout).result.agent;
+    return { status: a.agent_status || 'unknown', seq: a.state_change_seq };
+  } catch (_) {
+    return null;
+  }
+}
+
+/**
+ * herdr's status is read off the screen and can flip to "idle" for an
+ * instant between two tool calls of one turn (seen live: /remote-control
+ * landed in two working panes). So before typing anything, confirm the pane
+ * is STILL idle with the same state sequence after a short pause, and that
+ * the session's transcript does not show an open turn.
+ */
+function confirmIdle(pane, config, { pauseMs = 1500 } = {}) {
+  const a = herdrGet(pane, config);
+  if (!a || (a.status !== 'idle' && a.status !== 'done')) return { ok: false, reason: 'not idle on re-check' };
+  sleepMs(pauseMs);
+  const b = herdrGet(pane, config);
+  if (!b || (b.status !== 'idle' && b.status !== 'done')) return { ok: false, reason: 'became busy' };
+  if (a.seq !== b.seq) return { ok: false, reason: 'state changing' };
+  const sid = paneSession(pane, config);
+  if (sid) {
+    const t = busy.transcriptState(sid);
+    if (t.state === 'working') return { ok: false, reason: 'open turn in transcript' };
+  }
+  return { ok: true, reason: 'stable idle' };
+}
+
+/**
+ * Session id behind a pane: the pane's foreground process group leader is the
+ * `claude` pid, and the status line relay records that pid (ppid) in the
+ * session's rate sample. Null when unknown.
+ */
+function paneSession(pane, config) {
+  const r = sh(config.herdrCommand || 'herdr', ['pane', 'process-info', '--pane', pane]);
+  if (!r || r.error || r.status !== 0) return null;
+  let pid = null;
+  try {
+    pid = JSON.parse(r.stdout).result.process_info.foreground_process_group_id;
+  } catch (_) {
+    return null;
+  }
+  if (!pid) return null;
+  for (const s of busy.liveSessions(cfg.rateDir, Date.now(), 10 * 60 * 1000)) {
+    if (s.ppid === pid) return s.sessionId;
+  }
+  return null;
 }
 
 function herdrPrompt(pane, text, config) {
@@ -248,6 +323,11 @@ function notifyHerdr(message, { config = cfg.config(), dryRun = false, wantResum
     }
     const row = { method: 'herdr', pane: a.pane, name: a.name, action: plan.action, reason: plan.reason, ok: true };
     if (plan.action !== 'skip' && !dryRun) {
+      const idle = confirmIdle(a.pane, config);
+      if (!idle.ok) {
+        report.push(Object.assign(row, { action: 'skip', reason: idle.reason }));
+        continue;
+      }
       const text2 = plan.action === 'rc' ? RC_COMMAND : message;
       const sent = herdrPrompt(a.pane, text2, config);
       row.ok = sent.ok;
@@ -425,6 +505,9 @@ module.exports = {
   classifyScreen,
   readRcState,
   recentRegion,
+  hasSpinner,
+  confirmIdle,
+  paneSession,
   planPane,
   terminalResultOk,
   RC_COMMAND,

@@ -575,6 +575,16 @@ function ok(name) {
   assert(plan('blocked', screenFailed).action === 'skip', 'blocked (permission prompt) pane is never touched');
   ok('notify.planPane: resume only on banner/error, rc only on /rc failed, never idle-clean/working/draft');
 
+  const spinning1 = ['⏺ Running 2 shell commands…', '     fi; done; curl -sS …', '✻ Seasoning… (1m 23s · ↓ 1.8k tokens)', '❯', footer('/rc failed')].join('\n');
+  const spinning2 = ['✽ Discombobulating… (1m 51s · ↓ 4.4k tokens)', '❯', footer('/rc failed')].join('\n');
+  const finished = ['✻ Baked for 55m 42s · done 1:23 PM', 'All done.', '❯', footer('/rc failed')].join('\n');
+  assert(notify.hasSpinner(spinning1) && notify.hasSpinner(spinning2), 'activity line detected on a working screen');
+  assert(!notify.hasSpinner(finished), 'a finished-turn summary is not a spinner');
+  assert(plan('idle', spinning1).action === 'skip' && /activity line/.test(plan('idle', spinning1).reason), 'herdr says idle but the screen shows a running turn → nothing is typed');
+  assert(plan('idle', finished).action === 'rc', 'finished turn + /rc failed → rc');
+  assert(notify.planPane({ status: 'idle', screen: notify.classifyScreen(finished, cfgLike), turnOpen: true }).action === 'skip', 'an open turn in the transcript vetoes typing');
+  ok('notify: a working screen or an open transcript turn always vetoes typing, whatever herdr reports');
+
   assert(!notify.terminalResultOk({ status: 0, stdout: 'none\n' }), 'Terminal.app: clean exit without a tty match is NOT ok');
   assert(notify.terminalResultOk({ status: 0, stdout: 'sent\n' }), 'Terminal.app: ok only when a tab matched');
   ok('notify: Terminal.app backend no longer reports success without a match');

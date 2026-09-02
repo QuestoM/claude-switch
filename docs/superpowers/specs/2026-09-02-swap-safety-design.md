@@ -72,3 +72,7 @@ The watcher also runs the RC pass every minute (with per-pane backoff 1, 5, 30 m
 | Remaining 5h budget | netanel: new window, 1% used, resets 18:10; gmail-max: 69% used, resets 16:50. Stayed on netanel. |
 
 Also verified on the way: the OAuth refresh path rotated netanel's dormant token for real (`check --refresh netanel`, new expiry 21:03 local, profile ok afterwards) and rejected elishevap10 with 400, which marked it invalid.
+
+### Addendum: the first RC pass misfired, and the fix
+
+Between 13:23 and 13:30 the periodic Remote Control pass sent `/remote-control` into two panes that were mid-turn (w16:p1 and w17:p1, three times each). herdr's `agent_status` is read off the screen and flips to `idle` for an instant between two tool calls of one turn; the pass sampled exactly those instants. The slash command ran as a local command (no model turn was started, no `...` was typed), but it is still text typed into a working session. Fix, in `notify.js`: (1) the screen's own activity line ("✻ Seasoning… (1m 23s · …)", "⏺ Running 2 shell commands…", "esc to interrupt") vetoes any typing whatever herdr says; (2) before typing, the pane must read idle twice 1.5 s apart with the same `state_change_seq`; (3) the pane's session (via `herdr pane process-info`, the foreground process group is the `claude` pid, matched to the status line's rate sample) must not have an open turn in its transcript. Verified on this pane while working: `confirmIdle` answers `not idle on re-check` / `open turn in transcript`.
