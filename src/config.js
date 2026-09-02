@@ -54,6 +54,18 @@ const settingsFile = path.join(claudeConfigDir, 'settings.json');
 // `mcpOAuth`), but this key is what we sanity-check for shape.
 const OAUTH_KEY = 'claudeAiOauth';
 
+// Claude Code's own OAuth client, used to refresh a stored (dormant) login the
+// same way the CLI does. Both values are read from the binary (v2.1.258):
+// the token endpoint string and the public client id.
+const OAUTH_TOKEN_URL =
+  (process.env.CLAUDE_SWITCH_OAUTH_TOKEN_URL && process.env.CLAUDE_SWITCH_OAUTH_TOKEN_URL.trim()) ||
+  'https://platform.claude.com/v1/oauth/token';
+const OAUTH_CLIENT_ID = '9d1c250a-e61b-44d9-88ed-5944d1962f5e';
+
+// Where Claude Code keeps per-session transcripts (one JSONL per session, under
+// a per-project directory). The busy detector reads their tails.
+const projectsDir = path.join(claudeConfigDir, 'projects');
+
 // --- claude-switch's own locations -----------------------------------------
 
 const switchHome =
@@ -175,6 +187,58 @@ const DEFAULTS = {
   // How the child Claude Code is launched.
   claudeCommand: 'claude',
 
+  // --- Swap safety: never break a running turn --------------------------------
+  // Before swapping, look for sessions that are mid-turn: herdr panes reported
+  // "working", headless `claude -p` processes, and transcripts whose last record
+  // is an open turn. Defer the swap until they are idle, up to a cap.
+  swapWaitForIdle: true,
+  swapDeferMaxMs: 10 * 60 * 1000, // interactive cap: swap anyway after this (logged)
+  swapDeferMaxHardMs: 90 * 1000, // shorter cap once the window is already hard-blocked
+  // A headless `claude -p` is never swapped under: it starts fresh from the
+  // keychain, so a mid-run swap breaks it outright. This cap only bounds a
+  // runaway process that never exits.
+  headlessWaitMaxMs: 2 * 3600 * 1000,
+  // herdr (terminal workspace manager) CLI; panes report working/idle per agent.
+  herdrCommand: 'herdr',
+  // Log the deferral reason at most this often while waiting.
+  deferLogIntervalMs: 60 * 1000,
+  // Evaluate and log every decision but never touch the keychain (also
+  // CLAUDE_SWITCH_DRY_RUN=1 in the environment).
+  dryRun: false,
+
+  // --- Credential health ------------------------------------------------------
+  // Verify (and if needed refresh) a candidate's stored login before swapping
+  // to it, so a dead refresh token is never installed as the live login.
+  verifyBeforeSwap: true,
+  // Keep dormant accounts alive: refresh a stored access token that expires
+  // within `dormantRefreshAheadMs`, checking every `dormantCheckIntervalMs` and
+  // never refreshing the same account more often than `dormantRefreshMinIntervalMs`.
+  dormantCheckIntervalMs: 30 * 60 * 1000,
+  dormantRefreshAheadMs: 2 * 3600 * 1000,
+  dormantRefreshMinIntervalMs: 6 * 3600 * 1000,
+
+  // --- Remote Control ---------------------------------------------------------
+  // Claude Code drops Remote Control in every session when the signed-in
+  // account changes ("/rc failed"). Re-run /remote-control in idle panes that
+  // show the banner (herdr only), right after a swap and on a periodic pass.
+  remoteControlReconnect: true,
+  rcReconcileIntervalMs: 60 * 1000,
+  rcRetryBackoffMs: [60 * 1000, 5 * 60 * 1000, 30 * 60 * 1000],
+  rcDisconnectedPatterns: ['Remote Control disconnected', '/rc failed'],
+
+  // Text on a pane's screen that means the session errored on the old login.
+  authErrorPatterns: [
+    'OAuth session expired',
+    'could not be refreshed',
+    'refresh token is no longer valid',
+    'Failed to authenticate',
+    'Not logged in',
+    'run /login',
+    'authentication_error',
+  ],
+  // The resume message must be a real sentence: never a bare "..." or empty.
+  notifyMinMessageLength: 8,
+
   // Fallback text matchers (only used if the statusLine data path is absent).
   // Wording changes between versions — the tool logs near-miss lines to help
   // you tune these.
@@ -218,6 +282,9 @@ module.exports = {
   identityFile,
   settingsFile,
   OAUTH_KEY,
+  OAUTH_TOKEN_URL,
+  OAUTH_CLIENT_ID,
+  projectsDir,
   switchHome,
   vaultFile,
   rateFile,

@@ -432,6 +432,116 @@ function ok(name) {
   ok('usage bar renders within bounds');
 })();
 
+// --- creds: token metadata + refresh through the OAuth client ----------------
+(async function refreshTests() {
+  const creds = require('../src/creds');
+  const now = 1_800_000_000_000;
+  const blob = JSON.stringify({
+    mcpOAuth: { keep: 'me' },
+    claudeAiOauth: { accessToken: 'old-access', refreshToken: 'old-refresh', expiresAt: now - 1000, scopes: ['user:inference'], subscriptionType: 'max' },
+  });
+  const meta = creds.tokenMeta(blob);
+  assert(meta.hasAccess && meta.hasRefresh && meta.expiresAt === now - 1000 && meta.refreshTokenExpiresAt === null, 'tokenMeta reads expiry facts only');
+
+  const calls = [];
+  const fetchOk = async (url, init) => {
+    calls.push({ url, body: JSON.parse(init.body) });
+    return { status: 200, json: async () => ({ access_token: 'new-access', refresh_token: 'new-refresh', expires_in: 3600, scope: 'user:inference user:profile' }) };
+  };
+  const r = await creds.refreshBlob(blob, { fetchImpl: fetchOk, now });
+  assert(r && r.ok, 'refresh ok');
+  const nb = JSON.parse(r.blob);
+  assert(nb.mcpOAuth.keep === 'me', 'unrelated blob keys preserved');
+  assert(nb.claudeAiOauth.accessToken === 'new-access' && nb.claudeAiOauth.refreshToken === 'new-refresh', 'tokens rotated');
+  assert(nb.claudeAiOauth.expiresAt === now + 3600 * 1000, 'expiresAt computed from expires_in');
+  assert(nb.claudeAiOauth.subscriptionType === 'max' && nb.claudeAiOauth.scopes.length === 2, 'other oauth fields kept, scopes updated');
+  assert(calls[0].body.grant_type === 'refresh_token' && calls[0].body.refresh_token === 'old-refresh' && /oauth\/token/.test(calls[0].url), 'refresh grant sent to the token endpoint');
+
+  const r400 = await creds.refreshBlob(blob, { fetchImpl: async () => ({ status: 400, json: async () => ({ error: 'invalid_grant' }) }), now });
+  assert(r400 && r400.invalid && r400.status === 400, '400 → invalid (dead refresh token)');
+  const rNet = await creds.refreshBlob(blob, { fetchImpl: async () => { throw new Error('offline'); }, now });
+  assert(rNet === null, 'network failure → null (unknown)');
+  const rNone = await creds.refreshBlob(JSON.stringify({ claudeAiOauth: { accessToken: 'x' } }), { fetchImpl: fetchOk, now });
+  assert(rNone && rNone.invalid, 'no refresh token → invalid');
+  ok('creds.refreshBlob: rotates tokens, preserves the rest, maps 400/offline correctly');
+})().catch((e) => { process.stderr.write('FAIL refreshTests: ' + e.stack + '\n'); process.exit(1); });
+
+// --- health: plan, verify, candidate selection, invalid accounts --------------
+(async function healthTests() {
+  const health = require('../src/health');
+  const creds = require('../src/creds');
+  const now = 1_800_000_000_000;
+  const H = 3600 * 1000;
+  const mk = (over) => Object.assign({ hasAccess: true, hasRefresh: true, expiresAt: now + 2 * H, refreshTokenExpiresAt: now + 30 * 24 * H }, over || {});
+  assert(health.plan({ meta: mk(), now }) === 'check-profile', 'fresh access token → profile check');
+  assert(health.plan({ meta: mk({ expiresAt: now + 60000 }), now }) === 'refresh', 'access token about to expire → refresh');
+  assert(health.plan({ meta: mk({ expiresAt: now - 1 }), now, allowRefresh: false }) === 'cannot-refresh', 'expired + refresh not allowed → cannot-refresh');
+  assert(health.plan({ meta: mk({ refreshTokenExpiresAt: now - 1 }), now }) === 'invalid-expired-refresh', 'refresh token past expiry → invalid without network');
+  assert(health.plan({ meta: mk({ hasRefresh: false }), now }) === 'invalid-no-refresh', 'no refresh token → invalid');
+  ok('health.plan: expiry facts → check / refresh / invalid');
+
+  const blobWith = (o) => JSON.stringify({ claudeAiOauth: Object.assign({ accessToken: 'a', refreshToken: 'r' }, o) });
+  const deps = (profile, refresh) => ({ fetchProfile: async () => profile, refreshBlob: async () => refresh });
+
+  const okAcct = { id: 'ok', credentials: blobWith({ expiresAt: now + 2 * H }) };
+  let r = await health.verifyAccount(okAcct, { now, ...deps({ ok: true }, null) });
+  assert(r.state === 'ok' && !r.refreshed, 'valid token + profile ok → ok');
+
+  const staleAcct = { id: 'stale', credentials: blobWith({ expiresAt: now - 1, other: 1 }) };
+  r = await health.verifyAccount(staleAcct, { now, ...deps(null, { ok: true, blob: blobWith({ accessToken: 'n', refreshToken: 'n2', expiresAt: now + H }) }) });
+  assert(r.state === 'ok' && r.refreshed && JSON.parse(staleAcct.credentials).claudeAiOauth.accessToken === 'n', 'expired token refreshed and stored on the account');
+  assert(!vault.isInvalid(staleAcct) && staleAcct.lastCapturedAt === now, 'refreshed account is clean and captured');
+
+  const deadAcct = { id: 'dead', credentials: blobWith({ expiresAt: now - 1 }) };
+  r = await health.verifyAccount(deadAcct, { now, ...deps(null, { ok: false, invalid: true, status: 400 }) });
+  assert(r.state === 'invalid' && vault.isInvalid(deadAcct) && /400/.test(deadAcct.invalidReason), 'rejected refresh → marked invalid with reason');
+
+  const revokedAcct = { id: 'revoked', credentials: blobWith({ expiresAt: now + 2 * H }) };
+  r = await health.verifyAccount(revokedAcct, { now, ...deps({ ok: false, invalid: true, status: 401 }, { ok: true, blob: blobWith({ accessToken: 'z', refreshToken: 'z2', expiresAt: now + H }) }) });
+  assert(r.state === 'ok' && r.refreshed, 'access token revoked but refresh works → ok');
+
+  const offAcct = { id: 'off', credentials: blobWith({ expiresAt: now + 2 * H }) };
+  r = await health.verifyAccount(offAcct, { now, ...deps(null, null) });
+  assert(r.state === 'unknown' && !vault.isInvalid(offAcct), 'offline → unknown, never marked');
+  ok('health.verifyAccount: ok / refreshed / invalid / revoked-then-refreshed / offline');
+
+  // Candidate selection skips a dead account and records why.
+  const v = vault.emptyVault();
+  vault.upsertAccount(v, 'A', { credentials: blobWith({ expiresAt: now + 2 * H }), exhaustedUntil: now + H, lastActivatedAt: now - 3 * H });
+  vault.upsertAccount(v, 'B', { credentials: blobWith({ expiresAt: now - 1 }), exhaustedUntil: null, lastActivatedAt: now - 10 * H });
+  vault.upsertAccount(v, 'C', { credentials: blobWith({ expiresAt: now + 2 * H }), exhaustedUntil: null, lastActivatedAt: now - 5 * H });
+  v.activeId = 'A';
+  assert(vault.pickNext(v, { excludeId: 'A', now }).id === 'B', 'without health, B (least recently used) would be chosen');
+  const picked = await health.ensureCandidate(v, {
+    excludeId: 'A',
+    now,
+    deps: {
+      fetchProfile: async () => ({ ok: true }),
+      refreshBlob: async () => ({ ok: false, invalid: true, status: 400 }),
+    },
+  });
+  assert(picked.account && picked.account.id === 'C', 'dead B skipped, C chosen: ' + JSON.stringify(picked.checked));
+  assert(vault.isInvalid(vault.getAccount(v, 'B')) && picked.checked[0].id === 'B' && picked.checked[0].state === 'invalid', 'B marked invalid and reported');
+  assert(vault.pickNext(v, { excludeId: 'A', now }).id === 'C', 'pickNext now excludes the invalid B');
+  assert(vault.pickNext(v, { excludeId: 'A', now, includeInvalid: true }).id === 'B', 'includeInvalid restores the old view');
+  assert(vault.soonestAccount(v, { excludeId: 'A', now }).id === 'C', 'soonestAccount ignores invalid accounts');
+  vault.clearInvalid(vault.getAccount(v, 'B'));
+  assert(!vault.isInvalid(vault.getAccount(v, 'B')), 'a fresh login clears the mark');
+  ok('health.ensureCandidate: dead candidate marked + skipped; scheduler excludes invalid accounts');
+
+  // Dormant keep-alive touches only non-active, due, not-recently-tried accounts.
+  const v2 = vault.emptyVault();
+  vault.upsertAccount(v2, 'live', { credentials: blobWith({ expiresAt: now - 1 }) });
+  vault.upsertAccount(v2, 'due', { credentials: blobWith({ expiresAt: now + 30 * 60000 }) });
+  vault.upsertAccount(v2, 'fresh', { credentials: blobWith({ expiresAt: now + 10 * H }) });
+  vault.upsertAccount(v2, 'tried', { credentials: blobWith({ expiresAt: now - 1 }), lastRefreshAttemptAt: now - 60000 });
+  v2.activeId = 'live';
+  const cfgLike = { dormantRefreshAheadMs: 2 * H, dormantRefreshMinIntervalMs: 6 * H };
+  const acted = await health.keepDormantAlive(v2, { now, config: cfgLike, deps: { fetchProfile: async () => ({ ok: true }), refreshBlob: async () => ({ ok: true, blob: blobWith({ accessToken: 'k', refreshToken: 'k2', expiresAt: now + 8 * H }) }) } });
+  assert(acted.length === 1 && acted[0].id === 'due' && acted[0].refreshed, 'only the due dormant account is refreshed: ' + JSON.stringify(acted));
+  ok('health.keepDormantAlive: refreshes only due, dormant, not-recently-tried accounts');
+})().catch((e) => { process.stderr.write('FAIL healthTests: ' + e.stack + '\n'); process.exit(1); });
+
 // --- click server round-trip -------------------------------------------------
 (async function clickServerTest() {
   const http = require('http');

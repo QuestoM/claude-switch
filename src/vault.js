@@ -107,6 +107,29 @@ function isAvailable(a, now = nowMs()) {
 }
 
 /**
+ * An account whose stored login was found dead (refresh token rejected, or
+ * past its own expiry). It stays out of rotation until a fresh login for it
+ * is seen (the reconciler clears the mark), so a dead login is never installed
+ * as the live one again.
+ */
+function isInvalid(a) {
+  return !!(a && a.invalidSince);
+}
+
+function markInvalid(a, reason, now = nowMs()) {
+  if (!a) return;
+  if (!a.invalidSince) a.invalidSince = now;
+  a.invalidReason = String(reason || 'credentials rejected').slice(0, 200);
+  a.lastVerifiedAt = now;
+}
+
+function clearInvalid(a) {
+  if (!a) return;
+  delete a.invalidSince;
+  delete a.invalidReason;
+}
+
+/**
  * Pick the next account to switch to.
  *   - Excludes `excludeId` (typically the one that just got exhausted / active).
  *   - Considers only currently-available accounts.
@@ -116,11 +139,10 @@ function isAvailable(a, now = nowMs()) {
  *   - Policy 'round-robin': next account in registry order after activeId.
  * Returns the chosen account, or null if none are available.
  */
-function pickNext(v, { excludeId, now = nowMs(), policy } = {}) {
+function pickNext(v, { excludeId, now = nowMs(), policy, includeInvalid = false } = {}) {
   const chosenPolicy = policy || cfg.config().selectionPolicy;
-  const candidates = v.accounts.filter(
-    (a) => a.id !== excludeId && isAvailable(a, now)
-  );
+  const usable = (a) => a.id !== excludeId && isAvailable(a, now) && (includeInvalid || !isInvalid(a));
+  const candidates = v.accounts.filter(usable);
   if (candidates.length === 0) return null;
 
   if (chosenPolicy === 'round-robin') {
@@ -129,7 +151,7 @@ function pickNext(v, { excludeId, now = nowMs(), policy } = {}) {
     for (let i = 1; i <= order.length; i++) {
       const id = order[(start + i) % order.length];
       const a = getAccount(v, id);
-      if (a && a.id !== excludeId && isAvailable(a, now)) return a;
+      if (a && usable(a)) return a;
     }
     return candidates[0];
   }
@@ -149,7 +171,7 @@ function pickNext(v, { excludeId, now = nowMs(), policy } = {}) {
 
 /** Soonest moment any account's window frees (epoch ms), or null if some are already available. */
 function soonestFree(v, { excludeId, now = nowMs() } = {}) {
-  const pool = v.accounts.filter((a) => a.id !== excludeId);
+  const pool = v.accounts.filter((a) => a.id !== excludeId && !isInvalid(a));
   if (pool.some((a) => isAvailable(a, now))) return null; // something available now
   let min = null;
   for (const a of pool) {
@@ -167,7 +189,7 @@ function soonestFree(v, { excludeId, now = nowMs() } = {}) {
  * comes back first so we resume the moment it does. Returns the account or null.
  */
 function soonestAccount(v, { excludeId, now = nowMs() } = {}) {
-  const pool = v.accounts.filter((a) => a.id !== excludeId);
+  const pool = v.accounts.filter((a) => a.id !== excludeId && !isInvalid(a));
   let best = null;
   for (const a of pool) {
     const t = isAvailable(a, now) ? 0 : a.exhaustedUntil == null ? 0 : a.exhaustedUntil;
@@ -187,6 +209,9 @@ module.exports = {
   upsertAccount,
   removeAccount,
   isAvailable,
+  isInvalid,
+  markInvalid,
+  clearInvalid,
   pickNext,
   soonestFree,
   soonestAccount,

@@ -193,6 +193,7 @@ function createReconciler({ getActiveIntent } = {}) {
       // Newer (or same-age) token: a legitimate rotation by another session.
       active.credentials = liveBlob;
       active.lastCapturedAt = now;
+      vault.clearInvalid(active);
       vault.save(v);
       log(`reconcile: adopted a token rotation for the active account "${active.id}".`);
       return { action: 'adopted-rotation' };
@@ -207,11 +208,13 @@ function createReconciler({ getActiveIntent } = {}) {
         a.identity.accountUuid === liveUuid
     );
     if (other) {
-      // The user manually switched to another registered account.
+      // The user manually switched to another registered account. A fresh
+      // login also clears any "dead credentials" mark on it.
       v.activeId = other.id;
       other.credentials = liveBlob;
       other.lastCapturedAt = now;
       other.lastActivatedAt = now;
+      vault.clearInvalid(other);
       vault.save(v);
       log(`reconcile: followed a manual switch to account "${other.id}".`);
       return { action: 'followed-manual-switch' };

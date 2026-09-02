@@ -238,6 +238,86 @@ async function buildIdentity(blobString) {
   return null;
 }
 
+// --- Token refresh (the same OAuth client Claude Code uses) -----------------
+
+/**
+ * Non-secret facts about a blob's OAuth tokens: when the access token and the
+ * refresh token expire (epoch ms, or null when the blob does not say). Never
+ * returns a token value.
+ */
+function tokenMeta(blobString) {
+  try {
+    const oauth = JSON.parse(blobString)[cfg.OAUTH_KEY] || {};
+    return {
+      hasAccess: typeof oauth.accessToken === 'string' && oauth.accessToken.length > 0,
+      hasRefresh: typeof oauth.refreshToken === 'string' && oauth.refreshToken.length > 0,
+      expiresAt: typeof oauth.expiresAt === 'number' ? oauth.expiresAt : null,
+      refreshTokenExpiresAt:
+        typeof oauth.refreshTokenExpiresAt === 'number' ? oauth.refreshTokenExpiresAt : null,
+    };
+  } catch (_) {
+    return { hasAccess: false, hasRefresh: false, expiresAt: null, refreshTokenExpiresAt: null };
+  }
+}
+
+/**
+ * Refresh a stored login through Claude Code's OAuth client. Returns one of:
+ *   { ok:true, blob }                 a new blob string with the rotated tokens
+ *                                     (every other key of the blob preserved),
+ *   { ok:false, invalid:true, status } the refresh token is dead (400/401/403),
+ *   null                              could not tell (network, 5xx, bad JSON).
+ * `fetchImpl` and `now` are injectable for tests. Never logs a token.
+ */
+async function refreshBlob(blobString, { fetchImpl = fetch, now = Date.now() } = {}) {
+  let obj;
+  try {
+    obj = JSON.parse(blobString);
+  } catch (_) {
+    return { ok: false, invalid: true, status: 0, reason: 'blob is not JSON' };
+  }
+  const oauth = obj[cfg.OAUTH_KEY] || {};
+  if (!oauth.refreshToken) return { ok: false, invalid: true, status: 0, reason: 'no refresh token' };
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 10000);
+  let res;
+  try {
+    res = await fetchImpl(cfg.OAUTH_TOKEN_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify({
+        grant_type: 'refresh_token',
+        refresh_token: oauth.refreshToken,
+        client_id: cfg.OAUTH_CLIENT_ID,
+      }),
+      signal: controller.signal,
+    });
+  } catch (_) {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+  if (res.status === 400 || res.status === 401 || res.status === 403) {
+    return { ok: false, invalid: true, status: res.status };
+  }
+  if (res.status !== 200) return null;
+  let json;
+  try {
+    json = await res.json();
+  } catch (_) {
+    return null;
+  }
+  if (!json || typeof json.access_token !== 'string') return null;
+  const next = Object.assign({}, oauth, {
+    accessToken: json.access_token,
+    refreshToken: typeof json.refresh_token === 'string' ? json.refresh_token : oauth.refreshToken,
+    expiresAt: now + (typeof json.expires_in === 'number' ? json.expires_in : 3600) * 1000,
+  });
+  if (typeof json.scope === 'string') next.scopes = json.scope.split(/\s+/).filter(Boolean);
+  obj[cfg.OAUTH_KEY] = next;
+  return { ok: true, blob: JSON.stringify(obj) };
+}
+
 module.exports = {
   readActive,
   writeActive,
@@ -247,4 +327,6 @@ module.exports = {
   identityLabel,
   fetchProfile,
   buildIdentity,
+  tokenMeta,
+  refreshBlob,
 };
