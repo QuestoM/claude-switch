@@ -97,6 +97,9 @@ const estimatesDir = path.join(switchHome, 'estimates');
 // Tiny pointer to the active account id, so the status line can render its
 // header without parsing the whole vault on every frame.
 const activeFile = path.join(switchHome, 'active.json');
+// Panes where /remote-control did not help, keyed by the login it failed under;
+// persisted so a watcher restart does not type into them once more.
+const rcStateFile = path.join(switchHome, 'rc-state.json');
 
 // Single-runner lock so a second `run` cannot fight the first over the login.
 const runLockFile = path.join(switchHome, 'run.lock');
@@ -304,6 +307,7 @@ module.exports = {
   historyDir,
   estimatesDir,
   activeFile,
+  rcStateFile,
   DEFAULTS,
   config,
 };

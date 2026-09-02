@@ -259,13 +259,33 @@ function makeRcGate(st, c, now, activeId) {
  * it failed under).
  */
 function settleRcAttempts(st, report, activeId) {
+  let changed = false;
   for (const r of report || []) {
     if (r.action === 'skip' && r.reason === 'clean idle pane') {
       st.rcAttempts.delete(r.pane);
-      st.rcGiveUp.delete(r.pane);
+      if (st.rcGiveUp.delete(r.pane)) changed = true;
     }
-    if (r.action === 'rc' && !r.ok && r.rcAfter === 'failed') st.rcGiveUp.set(r.pane, activeId || '');
+    if (r.action === 'rc' && !r.ok && r.rcAfter === 'failed') {
+      st.rcGiveUp.set(r.pane, activeId || '');
+      changed = true;
+    }
   }
+  if (changed && st.persistRc) saveRcGiveUp(st.rcGiveUp);
+}
+
+/** The give-up map survives watcher restarts (a restart must not retype). */
+function loadRcGiveUp() {
+  const m = new Map();
+  try {
+    const obj = readJsonOrNull(cfg.rcStateFile);
+    if (obj && typeof obj === 'object') for (const [k, v] of Object.entries(obj)) m.set(k, String(v));
+  } catch (_) {}
+  return m;
+}
+function saveRcGiveUp(map) {
+  try {
+    writeJsonLocked(cfg.rcStateFile, Object.fromEntries(map));
+  } catch (_) {}
 }
 
 /**
@@ -502,6 +522,7 @@ function freshState() {
     deferral: null,
     rcAttempts: new Map(),
     rcGiveUp: new Map(),
+    persistRc: false,
   };
 }
 
@@ -556,6 +577,8 @@ async function watch({ once = false, dryRun = false } = {}) {
 
   const reconciler = safeReconciler();
   const st = freshState();
+  st.rcGiveUp = loadRcGiveUp();
+  st.persistRc = true;
   logBoth(
     `watch: started (pid ${process.pid}). poll=${c.pollIntervalMs}ms idle-gate=${c.swapWaitForIdle ? 'on' : 'off'}` +
       ` verify=${c.verifyBeforeSwap ? 'on' : 'off'} rc=${c.remoteControlReconnect ? 'on' : 'off'}${dryRunEnabled(c) ? ' DRY RUN' : ''}`

@@ -626,7 +626,14 @@ function ok(name) {
   assert(sent.length === 2 && rep[0].action === 'rc' && rep[0].ok === true && rep[0].rcAfter === 'active', 'restored RC is reported ok: ' + JSON.stringify(rep[0]));
   rep = service.rcPass(st2, cfgLike, now + 61000, { deps: deps2 });
   assert(rep[0].action === 'skip' && rep[0].reason === 'clean idle pane' && !st2.rcGiveUp.has('w9:p1'), 'clean footer afterwards → nothing more, marks cleared');
-  ok('rc pass: verifies the footer after /remote-control, gives up per pane+login, clears on success');
+  // The give-up map is persisted when the watcher asks for it, and reloaded.
+  const st3 = service.freshState();
+  st3.persistRc = true;
+  const sent3 = sent.length;
+  service.rcPass(st3, cfgLike, now, { deps: Object.assign({}, deps, { read: () => failedScreen }) });
+  const onDisk = JSON.parse(fs.readFileSync(require('../src/config').rcStateFile, 'utf8'));
+  assert(sent.length === sent3 + 1 && Object.keys(onDisk).includes('w9:p1'), 'failed pane persisted to rc-state.json: ' + JSON.stringify(onDisk));
+  ok('rc pass: verifies the footer after /remote-control, gives up per pane+login (persisted), clears on success');
 })();
 
 // --- creds: token metadata + refresh through the OAuth client ----------------
