@@ -167,6 +167,31 @@ The watcher is a headless monitor: it never launches its own `claude`. It reads 
 
 The service is a standard launchd **user agent** at `~/Library/LaunchAgents/com.claude-switch.watch.plist`, so it starts at login and is restarted if it exits.
 
+`claude-switch watch --once [--dry-run]` evaluates a single tick and prints what it decided (the trigger, the candidate, the busy assessment, the gate) without taking the lock. With `--dry-run` (or `CLAUDE_SWITCH_DRY_RUN=1` for the service) the keychain is never touched.
+
+## Swap safety: never break a running turn
+
+A swap changes the one keychain login every session on the machine reads. A running interactive turn adopts the new login on its next request (Remote Control drops, the prompt cache is lost), and a headless `claude -p` that starts during the swap reads whatever is in the keychain at that instant. So before every swap the watcher asks `src/busy.js` whether anything is mid-turn, using three independent signals:
+
+- **herdr** panes (`herdr agent list`) whose agent status is `working`.
+- **Headless processes**: any `claude` invoked with `-p` / `--print` (found with `ps`).
+- **Transcripts**: for every session with a fresh rate sample, the last record of its `~/.claude/projects/<project>/<session>.jsonl`. A submitted prompt, a tool result or an assistant tool call means an open turn; `turn_duration`, `stop_hook_summary` or an assistant `end_turn` means idle. This works in any terminal.
+
+If anything is busy the swap is **deferred** and the reason logged once a minute. Caps keep a hard-blocked account from being sat on forever: `swapDeferMaxMs` (10 min) for the proactive/predicted triggers, `swapDeferMaxHardMs` (90 s) once the window is already hard-blocked; after the cap the swap proceeds and the log says so. A headless process is a hard stop: the watcher waits for it to exit (bounded only by `headlessWaitMaxMs`, 2 h, for a runaway). `claude-switch sessions` prints the same assessment on demand.
+
+## Credential health
+
+The scheduler used to look only at rate windows. A stored refresh token that had quietly died was therefore installed as the live login again and again, and every session lost authentication until a manual `/login`. Now:
+
+- Before every swap the candidate's stored login is **verified**: a refresh token past its own expiry is invalid outright; a still-valid access token is checked against the profile endpoint; an expired one is **refreshed** through Claude Code's own OAuth client and the rotated blob stored. A dead login gets `invalidSince` + `invalidReason`, is excluded from rotation, and shows as `INVALID` in `list`. The next candidate is tried.
+- The watcher keeps **dormant** accounts alive: an idle account whose access token is within `dormantRefreshAheadMs` (2 h) of expiry is refreshed (at most every `dormantRefreshMinIntervalMs`, 6 h), so a swap never lands on a stale token.
+- A fresh manual login for a marked account (seen by the reconciler) clears the mark.
+- `claude-switch check` verifies every account now (`--refresh <label>` forces one refresh; `--no-refresh` only reads).
+
+## Remote Control
+
+Claude Code drops Remote Control in every session the moment the signed-in account changes (its own detection: "signed-in claude.ai account or organization changed on this machine"), and the footer shows `/rc failed`. This is inherent to a swap and cannot be prevented from outside. What can be done: under herdr, the watcher sends `/remote-control` (a slash command, no model turn) into idle panes whose footer shows `/rc failed`, right after a swap and on a periodic pass (`rcReconcileIntervalMs`, 60 s, with per-pane backoff 1/5/30 min), which repairs a manual `/login` too. Verified live: the footer flips back to `/rc` and a new session link is printed. Panes that never had RC on are left alone. The new RC session belongs to the **new** account, so the phone or web app must be signed into that account to see it. `claude-switch rc-reconnect [--dry-run]` runs the pass by hand.
+
 ## Global status line relay
 
 For the watch service (and for swaps to react to sessions you did not start through `run`), the status line relay needs to be installed globally so **every** session feeds its rate samples:
@@ -200,13 +225,14 @@ it stays on top and the rich lines render beneath it.
 
 Right after a swap, live interactive `claude` sessions can be left sitting on a rate-limit error banner. When `notifyOnSwap` is on (the default), claude-switch types a short English resume message into each live session so it continues on the freshly-swapped account instead of waiting on the banner.
 
-Delivery is best-effort and covers three terminals, tried in order per session:
+Delivery backends, tried per session:
 
+- **herdr** (the terminal workspace manager): `herdr agent list` names every claude pane with its working/idle state, `herdr agent read` shows its screen and `herdr agent prompt` submits text. This is the only path that reaches herdr panes (they run on herdr's own ptys, so the tty-based backends below never match them). The message is sent **only** to idle panes whose last turn shows a rate-limit banner or an authentication error. A working pane, a pane holding a draft in its input box, and a clean idle pane are never touched, so no idle session ever burns a turn answering a stray nudge.
 - **tmux** (types the message into the matching pane and presses Enter).
 - **iTerm2** (writes the message to the session whose tty matches).
-- **Terminal.app** (runs the message in the matching tab, best-effort).
+- **Terminal.app** (runs the message in the matching tab; reports success only when a tab's tty actually matched).
 
-Only live interactive sessions are targeted; background helpers and one-shot invocations are skipped, and no token or secret value is ever read or typed. Customize the wording with `notifyMessage` (background sessions) and `childResumeMessage` (a wrapped `run` child) in your config, or set `notifyOnSwap` to `false` to turn it off.
+Only live interactive sessions are targeted; background helpers and one-shot invocations are skipped, and no token or secret value is ever read or typed. The message must be a real sentence: anything shorter than `notifyMinMessageLength` (8) characters or made only of punctuation (a bare `...`) is refused and logged. Customize the wording with `notifyMessage` (background sessions) and `childResumeMessage` (a wrapped `run` child) in your config, or set `notifyOnSwap` to `false` to turn it off.
 
 ## Reconciler
 
@@ -215,8 +241,14 @@ Many sessions share **one** keychain login, so when several run at once their vi
 ## Other commands
 
 ```bash
-claude-switch list                 # accounts, active one, per-account reset windows
-claude-switch use work             # manually switch live creds (then start claude)
+claude-switch list                 # accounts, active one, per-account reset windows, INVALID logins
+claude-switch use work             # manually switch live creds (verifies the login first; warns if turns are running)
+claude-switch use work --wait      # ... and wait for every turn to finish first (--max-wait 120 caps it)
+claude-switch use work --dry-run   # show what would happen, touch nothing
+claude-switch check                # verify every stored login; refresh dormant tokens
+claude-switch sessions             # what is mid-turn right now (herdr panes, headless -p, transcripts)
+claude-switch rc-reconnect         # re-run /remote-control in idle panes that lost it
+claude-switch watch --once --dry-run   # one evaluated watcher tick, keychain untouched
 claude-switch capture              # re-save the live token into the active account
 claude-switch remove personal
 claude-switch statusline-status    # is the relay installed right now?
@@ -256,6 +288,29 @@ Optional JSON at `~/.claude-switch/config.json` (merged over defaults):
   "fallbackWindowMs": 18000000,          // 5h; used only if a reset time is missing
   "claudeCommand": "claude",
 
+  // Swap safety (see "Swap safety" above)
+  "swapWaitForIdle": true,
+  "swapDeferMaxMs": 600000,              // interactive cap: swap anyway after 10 min (logged)
+  "swapDeferMaxHardMs": 90000,           // shorter cap once the window is already hard-blocked
+  "headlessWaitMaxMs": 7200000,          // a headless claude -p is never swapped under; runaway cap
+  "herdrCommand": "herdr",
+  "dryRun": false,                       // evaluate and log, never touch the keychain
+
+  // Credential health
+  "verifyBeforeSwap": true,
+  "dormantCheckIntervalMs": 1800000,
+  "dormantRefreshAheadMs": 7200000,
+  "dormantRefreshMinIntervalMs": 21600000,
+
+  // Remote Control repair (herdr only)
+  "remoteControlReconnect": true,
+  "rcReconcileIntervalMs": 60000,
+  "rcRetryBackoffMs": [60000, 300000, 1800000],
+
+  // Screen text that marks a session as errored on the old login
+  "authErrorPatterns": ["OAuth session expired", "could not be refreshed", "run /login"],
+  "notifyMinMessageLength": 8,
+
   // Text fallback matchers (only used if the statusLine data is unavailable):
   "limitPatterns":   ["reached your[\\w\\s-]*?usage limit", "usage limit reached"],
   "resetAtPatterns": ["resets?(?: at)?\\s+(\\d{1,2}:\\d{2}\\s?(?:am|pm)?)"],
@@ -275,7 +330,9 @@ Set `CLAUDE_CONFIG_DIR` if your Claude Code config dir isn't `~/.claude` - the t
 - **Linux/Windows** store the active credential as a `0600` file (Claude Code's own format) - keep disk encryption on.
 - **There is one shared keychain login slot.** Every `claude` session on the machine reads the same stored login, so a swap affects **all** live sessions at once, not just one. That is why the resume message is typed into every live session, and why the reconciler keeps them converged.
 - **The vault holds long-lived refresh tokens.** Keep **FileVault** on; a rotated refresh token is re-captured before a swap so it is never lost.
-- **The resume notifier types into your terminals.** It only ever types the plain English resume message (never a token) into live interactive `claude` sessions, and support is best-effort per terminal (tmux, iTerm2, Terminal.app).
+- **The resume notifier types into your terminals.** It only ever types the plain English resume message (never a token) into live interactive `claude` sessions that show a limit banner or an auth error, and support is best-effort per terminal (herdr, tmux, iTerm2, Terminal.app).
+- **A swap drops Remote Control in every session.** That is Claude Code's own account-change detection. Under herdr the watcher re-runs `/remote-control` in idle panes; the repaired session belongs to the new account.
+- **A running turn is not restarted by the watcher.** It adopts the new login on its next request; the idle gate exists so that normally no turn is running when the swap happens. Prompt caching is per account, so a turn that does straddle a swap pays a cache miss.
 
 ## Files
 
@@ -295,9 +352,11 @@ src/history.js         per-account cross-session usage history (JSONL)
 src/estimate.js        ties history+predict into a durable per-account estimate
 src/shell.js           transparent `claude` wrapper install/uninstall
 src/runner.js          the unattended run loop
-src/service.js         headless watch loop + launchd user-agent management
-src/notify.js          best-effort resume message into live sessions (tmux/iTerm2/Terminal)
-test/smoke.js          isolated tests (scheduler, detect, keychain, samples, plist, notify)
+src/service.js         headless watch loop (idle gate, deferral caps, dry run, RC pass) + launchd agent
+src/busy.js            what is mid-turn: herdr panes, headless -p processes, transcript tails
+src/health.js          credential health: verify / refresh stored logins, invalid marks, keep-alive
+src/notify.js          resume message + /remote-control into the right panes (herdr/tmux/iTerm2/Terminal)
+test/smoke.js          isolated tests (scheduler, detect, keychain, samples, plist, notify, busy, gate, health)
 ```
 
 ## Development
