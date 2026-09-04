@@ -153,6 +153,25 @@ function lastActivityMs(sessionId) {
   }
 }
 
+/**
+ * The sample that describes the account: every live session reports the same
+ * account-level windows, but a session that has not talked to the API for a
+ * while still shows older (lower) numbers. Usage only rises inside a window,
+ * so the highest fresh reading is the truth; ties go to the newest. Picking
+ * "the newest" instead made the decision flicker between sessions and reset
+ * the deferral clock every few seconds. Pure; exported for tests.
+ */
+function representativeSample(samples) {
+  const pct = (s) => (s && s.five_hour && typeof s.five_hour.used_percentage === 'number' ? s.five_hour.used_percentage : -1);
+  const sd = (s) => (s && s.seven_day && typeof s.seven_day.used_percentage === 'number' ? s.seven_day.used_percentage : -1);
+  return (samples || []).reduce((best, s) => {
+    if (!best) return s;
+    if (pct(s) !== pct(best)) return pct(s) > pct(best) ? s : best;
+    if (sd(s) !== sd(best)) return sd(s) > sd(best) ? s : best;
+    return s.ts > best.ts ? s : best;
+  }, null);
+}
+
 /** Remove every file in `dir` (used to drop stale samples after a swap). */
 function clearDir(dir) {
   let names;
@@ -241,7 +260,8 @@ function gateSwap({ busy, headless, deferredMs, mode, config }) {
  */
 function makeRcGate(st, c, now, activeId) {
   return (pane) => {
-    if (st.rcGiveUp.get(pane) === (activeId || '')) return false;
+    const g = st.rcGiveUp.get(pane);
+    if (g && (g.login === (activeId || '') || g.fails >= (c.rcMaxFailedLogins || 2))) return false;
     const rec = st.rcAttempts.get(pane) || { n: 0, nextAt: 0 };
     if (now < rec.nextAt) return false;
     const steps = c.rcRetryBackoffMs || [60000, 300000, 1800000];
@@ -266,7 +286,9 @@ function settleRcAttempts(st, report, activeId) {
       if (st.rcGiveUp.delete(r.pane)) changed = true;
     }
     if (r.action === 'rc' && !r.ok && r.rcAfter === 'failed') {
-      st.rcGiveUp.set(r.pane, activeId || '');
+      const prev = st.rcGiveUp.get(r.pane);
+      const fails = prev && prev.login !== (activeId || '') ? prev.fails + 1 : prev ? prev.fails : 1;
+      st.rcGiveUp.set(r.pane, { login: activeId || '', fails });
       changed = true;
     }
   }
@@ -278,7 +300,11 @@ function loadRcGiveUp() {
   const m = new Map();
   try {
     const obj = readJsonOrNull(cfg.rcStateFile);
-    if (obj && typeof obj === 'object') for (const [k, v] of Object.entries(obj)) m.set(k, String(v));
+    if (obj && typeof obj === 'object') {
+      for (const [k, v] of Object.entries(obj)) {
+        m.set(k, typeof v === 'string' ? { login: v, fails: 1 } : { login: String((v && v.login) || ''), fails: Number((v && v.fails) || 1) });
+      }
+    }
   } catch (_) {}
   return m;
 }
@@ -326,7 +352,7 @@ function rcPass(st, c, now, { dryRun = false, force = false, deps } = {}) {
  * carried across ticks). Returns a small summary of what it decided, for
  * `watch --once` and tests.
  */
-async function tickOnce(st, reconciler, c) {
+async function tickOnce(st, reconciler, c, deps = {}) {
   const summary = { action: 'none' };
   // A wrapped `run` holds swap authority while it is alive; stay out of its way.
   const runLock = readJsonOrNull(cfg.runLockFile);
@@ -374,15 +400,22 @@ async function tickOnce(st, reconciler, c) {
   // `claude`, wrapped or not, feeds this one account-attributed trend. The
   // estimate writes its own per-account file, so no vault rewrite on this hot
   // path — the loop stays cheap with thousands of accounts.
-  const newest = attributable.reduce((a, b) => (b.ts > a.ts ? b : a));
+  const newest = representativeSample(attributable);
   estimate.record(active.id, newest, now);
 
   // Decide with the full signal set (hard / proactive-90% / burn-predicted).
   const decision = detect.decideSwitch(newest, estimate.histories(active.id, now), now);
   if (!decision.switch) {
+    // Keep a pending deferral through a brief dip (a quieter sample from another
+    // session) so the clock and the cap are not reset every few seconds; only a
+    // sustained recovery clears it.
     if (st.deferral) {
-      logBoth(`watch: "${active.id}" recovered (${decision.usedPct == null ? '?' : newest.five_hour.used_percentage}%); swap no longer needed.`);
-      st.deferral = null;
+      const pct = newest.five_hour && typeof newest.five_hour.used_percentage === 'number' ? newest.five_hour.used_percentage : '?';
+      st.deferral.quietSince = st.deferral.quietSince || now;
+      if (now - st.deferral.quietSince >= (c.deferGraceMs || 120000)) {
+        logBoth(`watch: "${active.id}" recovered (${pct}%); swap no longer needed.`);
+        st.deferral = null;
+      }
     }
     return summary;
   }
@@ -446,10 +479,11 @@ async function tickOnce(st, reconciler, c) {
 
   // Never break a running turn: defer while anything is mid-turn (herdr
   // "working" panes, headless `claude -p`, open-turn transcripts), up to a cap.
-  const assessment = busyMod.assess({ config: c, now });
+  const assessment = deps.assess ? deps.assess({ config: c, now }) : busyMod.assess({ config: c, now });
   if (!st.deferral || st.deferral.targetId !== next.id) {
     st.deferral = { since: now, targetId: next.id, lastLogAt: 0 };
   }
+  st.deferral.quietSince = null;
   const deferredMs = now - st.deferral.since;
   const gate = gateSwap({
     busy: assessment.busy,
@@ -755,4 +789,5 @@ module.exports = {
   freshState,
   samplesForActiveAccount,
   rcPass,
+  representativeSample,
 };

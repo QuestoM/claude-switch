@@ -205,6 +205,9 @@ const DEFAULTS = {
   herdrCommand: 'herdr',
   // Log the deferral reason at most this often while waiting.
   deferLogIntervalMs: 60 * 1000,
+  // A pending deferral survives a quieter reading for this long before it is
+  // called a recovery (keeps the cap clock honest across per-session jitter).
+  deferGraceMs: 2 * 60 * 1000,
   // Evaluate and log every decision but never touch the keychain (also
   // CLAUDE_SWITCH_DRY_RUN=1 in the environment).
   dryRun: false,
@@ -230,6 +233,9 @@ const DEFAULTS = {
   // After sending /remote-control, re-read the footer this much later; a pane
   // still on "/rc failed" is left alone until the login changes again.
   rcVerifyDelayMs: 6000,
+  // A pane where /remote-control failed under this many different logins is
+  // never typed into again (its RC session belongs elsewhere for good).
+  rcMaxFailedLogins: 2,
   rcDisconnectedPatterns: ['Remote Control disconnected', '/rc failed'],
 
   // Text on a pane's screen that means the session errored on the old login.

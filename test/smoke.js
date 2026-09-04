@@ -516,6 +516,49 @@ function ok(name) {
   ok('service.isWatchCommand guards the lock against pid reuse');
 })();
 
+// --- service: representative sample + deferral grace --------------------------
+async function flickerTests() {
+  const service = require('../src/service');
+  const mk = (ts, fh, sd) => ({ ts, session_id: 's' + ts, five_hour: { used_percentage: fh, resets_at: 1 }, seven_day: { used_percentage: sd, resets_at: 1 } });
+  const best = service.representativeSample([mk(3, 60, 10), mk(2, 91, 10), mk(1, 91, 12)]);
+  assert(best.ts === 1, 'highest 5h reading wins, then highest 7d: ' + JSON.stringify(best));
+  assert(service.representativeSample([mk(5, 50, 1), mk(9, 50, 1)]).ts === 9, 'ties go to the newest');
+  ok('service.representativeSample: the highest fresh reading describes the account');
+
+  // Deferral survives a quieter tick within the grace period; the clock keeps running.
+  const cfgMod = require('../src/config');
+  const rateDir = cfgMod.rateDir;
+  fs.mkdirSync(rateDir, { recursive: true });
+  const now = Date.now();
+  const v = vault.emptyVault();
+  const blob = JSON.stringify({ claudeAiOauth: { accessToken: 'a', refreshToken: 'r', expiresAt: now + 3600000 } });
+  vault.upsertAccount(v, 'P', { credentials: blob, lastActivatedAt: now - 3600000 });
+  vault.upsertAccount(v, 'Q', { credentials: blob, lastActivatedAt: now - 7200000 });
+  v.activeId = 'P';
+  vault.save(v);
+  const write = (fh) => fs.writeFileSync(path.join(rateDir, 'flick.json'), JSON.stringify({ ts: Date.now(), session_id: 'flick', five_hour: { used_percentage: fh, resets_at: Math.round(now / 1000) + 3600 }, seven_day: { used_percentage: 5, resets_at: Math.round(now / 1000) + 86400 } }));
+  const c = Object.assign({}, cfgMod.config(), { dryRun: true, verifyBeforeSwap: false, remoteControlReconnect: false, dormantCheckIntervalMs: 1e12, swapDeferMaxMs: 1e9, swapDeferMaxHardMs: 1e9, deferGraceMs: 120000, deferLogIntervalMs: 0 });
+  const busyAssess = () => ({ busy: [{ kind: 'herdr', id: 'wX:p1' }], headless: [], herdrAvailable: true, agents: [], sessions: [] });
+  const st = service.freshState();
+  st.lastDormantCheckAt = now;
+  write(99);
+  let r = await service.tickOnce(st, null, c, { assess: busyAssess });
+  assert(r.action === 'deferred' && st.deferral && st.deferral.targetId === 'Q', 'hard limit + busy → deferred: ' + r.action);
+  const since = st.deferral.since;
+  write(40); // a quieter reading from another session
+  r = await service.tickOnce(st, null, c, { assess: busyAssess });
+  assert(st.deferral && st.deferral.since === since, 'a brief dip keeps the deferral and its clock');
+  write(99);
+  r = await service.tickOnce(st, null, c, { assess: busyAssess });
+  assert(r.action === 'deferred' && st.deferral.since === since && st.deferral.quietSince == null, 'back over the limit: same deferral, clock not reset');
+  st.deferral.quietSince = Date.now() - 130000; // simulate a dip longer than the grace
+  write(40);
+  r = await service.tickOnce(st, null, c, { assess: busyAssess });
+  assert(st.deferral === null, 'a sustained recovery clears the deferral');
+  fs.unlinkSync(path.join(rateDir, 'flick.json'));
+  ok('service.tickOnce: deferral survives per-session jitter, clears only on sustained recovery');
+}
+
 // --- service: sample attribution after a swap ------------------------------
 (function attributionTests() {
   const service = require('../src/service');
@@ -632,7 +675,16 @@ function ok(name) {
   const sent3 = sent.length;
   service.rcPass(st3, cfgLike, now, { deps: Object.assign({}, deps, { read: () => failedScreen }) });
   const onDisk = JSON.parse(fs.readFileSync(require('../src/config').rcStateFile, 'utf8'));
-  assert(sent.length === sent3 + 1 && Object.keys(onDisk).includes('w9:p1'), 'failed pane persisted to rc-state.json: ' + JSON.stringify(onDisk));
+  assert(sent.length === sent3 + 1 && onDisk['w9:p1'] && onDisk['w9:p1'].fails === 1, 'failed pane persisted to rc-state.json: ' + JSON.stringify(onDisk));
+  // A second failure under a different login makes the give-up permanent.
+  const stP = service.freshState();
+  stP.rcGiveUp.set('w9:p1', { login: 'other', fails: 1 });
+  const sentP = sent.length;
+  service.rcPass(stP, cfgLike, now, { deps: Object.assign({}, deps, { read: () => failedScreen }) });
+  assert(sent.length === sentP + 1 && stP.rcGiveUp.get('w9:p1').fails === 2, 'new login → one more try, counted: ' + JSON.stringify(stP.rcGiveUp.get('w9:p1')));
+  stP.rcGiveUp.set('w9:p1', { login: 'third', fails: 2 });
+  service.rcPass(stP, cfgLike, now + 61000, { deps: Object.assign({}, deps, { read: () => failedScreen }) });
+  assert(sent.length === sentP + 1, 'after 2 failed logins the pane is never typed into again');
   ok('rc pass: verifies the footer after /remote-control, gives up per pane+login (persisted), clears on success');
 })();
 
@@ -776,6 +828,7 @@ function ok(name) {
   assert(vault.getAccount(after, 'X').exhaustedUntil > now, 'the exhausted window was still recorded');
   fs.unlinkSync(path.join(rateDir, 's1.json'));
   ok('service.tickOnce dry run: decides, gates, records, never swaps');
+  await flickerTests();
 })().catch((e) => { process.stderr.write('FAIL tickDryRunTest: ' + e.stack + '\n'); process.exit(1); });
 
 // --- click server round-trip -------------------------------------------------
