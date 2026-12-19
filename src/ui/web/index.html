@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="he" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="color-scheme" content="light dark">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>Claude Switch</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/app.css">
+<script src="/app.js" defer></script>
+</head>
+<body>
+<header class="topbar">
+  <nav class="tabs" role="tablist" aria-label="מסכים">
+    <button type="button" role="tab" id="tab-accounts" aria-controls="screen-accounts" data-action="show" data-screen="accounts" aria-selected="true">חשבונות<span class="tab-count" data-count="accounts"></span></button>
+    <button type="button" role="tab" id="tab-sessions" aria-controls="screen-sessions" data-action="show" data-screen="sessions" aria-selected="false" tabindex="-1">סשנים<span class="tab-count" data-count="sessions"></span></button>
+    <button type="button" role="tab" id="tab-machine" aria-controls="screen-machine" data-action="show" data-screen="machine" aria-selected="false" tabindex="-1">מחשב ודיסק</button>
+    <button type="button" role="tab" id="tab-free" aria-controls="screen-free" data-action="show" data-screen="free" aria-selected="false" tabindex="-1">פינוי<span class="tab-count" data-count="free"></span></button>
+  </nav>
+  <div class="host" id="host" aria-label="מצב המחשב"></div>
+  <div class="updated" id="updated" role="status" aria-live="polite"></div>
+</header>
+<div class="banner" id="banner" hidden></div>
+<main id="main">
+  <section class="screen" id="screen-accounts" role="tabpanel" aria-labelledby="tab-accounts"><p class="loading">טוען…</p></section>
+  <section class="screen" id="screen-sessions" role="tabpanel" aria-labelledby="tab-sessions" hidden><p class="loading">טוען…</p></section>
+  <section class="screen" id="screen-machine" role="tabpanel" aria-labelledby="tab-machine" hidden><p class="loading">טוען…</p></section>
+  <section class="screen" id="screen-free" role="tabpanel" aria-labelledby="tab-free" hidden><p class="loading">טוען…</p></section>
+</main>
+
+<dialog id="dlg-close" aria-labelledby="dlg-close-title">
+  <form method="dialog" class="dlg">
+    <h1 id="dlg-close-title">לסגור את החלונית?</h1>
+    <div class="dlg-body" id="dlg-close-body"></div>
+    <p class="dlg-error" id="dlg-close-error" role="alert"></p>
+    <div class="dlg-actions">
+      <button type="button" class="btn danger" id="dlg-close-go" data-action="close-confirm">סגור את החלונית</button>
+      <button value="cancel" class="btn" autofocus>ביטול</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="dlg-review" class="wide" aria-labelledby="dlg-review-title">
+  <form method="dialog" class="dlg">
+    <h1 id="dlg-review-title">סקירה לפני פינוי</h1>
+    <div class="dlg-body" id="dlg-review-body"></div>
+    <p class="dlg-error" id="dlg-review-error" role="alert"></p>
+    <div class="dlg-actions">
+      <button type="button" class="btn danger" id="dlg-review-go" data-action="apply" disabled>בצע</button>
+      <button value="cancel" class="btn" autofocus>ביטול</button>
+    </div>
+  </form>
+</dialog>
+</body>
+</html>

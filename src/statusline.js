@@ -40,6 +40,8 @@ const estimate = require('./estimate');
 
 const PRUNE_MIN_INTERVAL_MS = 60 * 1000; // prune at most once a minute
 const SAMPLE_MAX_AGE_MS = 10 * 60 * 1000; // delete samples older than 10 minutes
+// `.<name>.json.tmp-<pid>`: left when a superseded relay is killed mid-write
+const TMP_LEFTOVER_RE = /^\..+\.json\.tmp-\d+$/;
 const REFRESH_INTERVAL_SEC = 2; // re-render cadence so clicks show fast
 const MAX_ACCOUNTS_SHOWN = 6; // cap the full-view account list (scales to 1000s)
 
@@ -47,7 +49,7 @@ const BIN = path.resolve(__dirname, '..', 'bin', 'claude-switch.js');
 
 function relayCommand() {
   // Absolute node + script path so it works no matter the cwd/PATH.
-  return `${JSON.stringify(process.execPath)} ${JSON.stringify(BIN)} statusline`;
+  return `${JSON.stringify(require('./util').stableNodePath())} ${JSON.stringify(BIN)} statusline`;
 }
 
 function isOurs(sl) {
@@ -192,7 +194,8 @@ function pruneSamples() {
       return;
     }
     for (const n of names) {
-      if (!n.endsWith('.json')) continue;
+      // samples, and the relay's own leftover atomic-write temp files
+      if (!n.endsWith('.json') && !TMP_LEFTOVER_RE.test(n)) continue;
       const p = path.join(cfg.rateDir, n);
       try {
         if (fs.statSync(p).mtimeMs < cutoff) fs.unlinkSync(p);
@@ -409,4 +412,5 @@ module.exports = {
   fmtReset,
   osc8,
   REFRESH_INTERVAL_SEC,
+  pruneSamples,
 };

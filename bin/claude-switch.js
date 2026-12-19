@@ -16,6 +16,9 @@
  *   sessions          Show what is mid-turn right now (the swap gate's view).
  *   rc-reconnect [--dry-run]    Re-run /remote-control in idle panes that lost it.
  *   service <cmd>     install | uninstall | status of the launchd user agent.
+ *   ui [--serve|--url|--stop|--demo|--browser]  The panel: open it, or run/inspect its local server.
+ *   app <cmd>         install | uninstall | status of /Applications/Claude Switch.app.
+ *   usage [label]     Accounts and their windows, measured, with origin and age.
  *   statusline        (internal) statusLine relay — invoked by Claude Code.
  *   statusline-install / statusline-uninstall / statusline-status
  *   help
@@ -65,7 +68,29 @@ async function cmdAdd(label, opts) {
   );
 }
 
-function cmdList() {
+/** One line per account from the panel's accounts reader: measured windows and their age. */
+const LIST_SHORT = { five_hour: '5 שעות', weekly_all: 'שבועי' };
+function listHeAge(ms) {
+  return `לפני ${require('../src/ui/cli-usage').heDuration(ms)}`;
+}
+function listMeasuredLine(acc, now) {
+  if (!acc || !Array.isArray(acc.windows)) return null;
+  const ws = acc.windows.filter((w) => (w.provenance === 'measured' || w.provenance === 'sample') && w.percent != null && !w.expired);
+  if (!ws.length) return null;
+  const at = Math.max(...ws.map((w) => w.at || 0));
+  const fmtPct = (p) => `${Math.round(p * 10) / 10}%`;
+  const parts = ws.map((w) => `${LIST_SHORT[w.kind] || (w.kind.startsWith('weekly_scoped:') ? (w.label || '').replace(/^שבועי\s*/, '') || w.kind.slice(14) : w.label || w.kind)} ${fmtPct(w.percent)}`);
+  const binding = ws.slice().sort((a, b) => b.percent - a.percent)[0];
+  let reset = '';
+  if (binding.resetsAt) {
+    const d = new Date(binding.resetsAt);
+    const p2 = (n) => String(n).padStart(2, '0');
+    reset = `, איפוס ${d.getDate()}.${d.getMonth() + 1} ${p2(d.getHours())}:${p2(d.getMinutes())}`;
+  }
+  return `${at ? `נמדד ${listHeAge(now - at)}` : 'נמדד'}: ${parts.join(', ')}${reset}`;
+}
+
+async function cmdList() {
   const v = vault.load();
   if (v.accounts.length === 0) {
     process.stdout.write('No accounts yet. `claude` login, then `claude-switch add <label>`.\n');
@@ -73,6 +98,15 @@ function cmdList() {
   }
   const now = nowMs();
   const estimate = require('../src/estimate');
+  // The panel's reader (local reads only, never a measurement); on any failure the old output stands.
+  let panel = null;
+  try {
+    panel = await require('../src/ui/accounts').collect({ now });
+    if (!panel || !Array.isArray(panel.accounts)) panel = null;
+  } catch (_) {
+    panel = null;
+  }
+  const accFor = (id) => (panel ? panel.accounts.find((a) => (a.logins || []).some((l) => l.id === `vault:${id}`)) : null);
   process.stdout.write(`Accounts (${v.accounts.length}), policy=${cfg.config().selectionPolicy}:\n`);
   for (const a of v.accounts) {
     const active = a.id === v.activeId ? '➜' : ' ';
@@ -83,6 +117,12 @@ function cmdList() {
     process.stdout.write(
       ` ${active} ${a.id.padEnd(14)} ${creds.identityLabel(a.identity).padEnd(28)} ${avail}\n`
     );
+    let measured = null;
+    try {
+      measured = panel ? listMeasuredLine(accFor(a.id), now) : null;
+    } catch (_) {
+      measured = null;
+    }
     const est = estimate.load(a.id);
     if (est && (est.fhPct != null || est.sdPct != null)) {
       const bits = [];
@@ -91,8 +131,14 @@ function cmdList() {
       if (est.burnFhPerHour != null) bits.push(`burn ${est.burnFhPerHour}%/h`);
       if (est.etaCapMs != null) bits.push(`~${Math.round(est.etaCapMs / 60000)}m to cap`);
       const age = Math.round((now - (est.updatedAt || now)) / 60000);
-      process.stdout.write(`     └ ${bits.join(' · ')}${age > 1 ? ` (as of ${age}m ago)` : ''}\n`);
+      if (panel && !measured) {
+        // The estimate is the only thing known: say so, with its age.
+        process.stdout.write(`     └ הערכה, ${listHeAge(now - (est.updatedAt || now))}, לא נמדד: ${bits.join(' · ')}\n`);
+      } else {
+        process.stdout.write(`     └ ${bits.join(' · ')}${age > 1 ? ` (as of ${age}m ago)` : ''}\n`);
+      }
     }
+    if (measured) process.stdout.write(`     └ ${measured}\n`);
   }
 }
 
@@ -244,6 +290,113 @@ function cmdRcReconnect(opts) {
   process.stdout.write(`${opts.dryRun ? 'DRY RUN: ' : ''}${notify.summarize(report)}\n`);
 }
 
+// --- panel: `ui`, `app`, `usage` -------------------------------------------
+
+const APP_PATH = '/Applications/Claude Switch.app';
+const APP_BUNDLE_ID = 'local.claude-switch.panel';
+const REPO_ROOT = require('path').resolve(__dirname, '..');
+
+function sleep(ms) {
+  return new Promise((r) => setTimeout(r, ms));
+}
+
+/** A live panel server, spawning a detached one when none answers. */
+async function ensureUiServer(demo) {
+  const server = require('../src/ui/server');
+  const live = await server.liveEndpoint({ demo });
+  if (live) return live;
+  const { spawn } = require('child_process');
+  const args = [__filename, 'ui', '--serve'];
+  if (demo) args.push('--demo');
+  const child = spawn(process.execPath, args, { detached: true, stdio: 'ignore' });
+  child.unref();
+  const deadline = Date.now() + 8000;
+  while (Date.now() < deadline) {
+    await sleep(60);
+    const ep = await server.liveEndpoint({ demo });
+    if (ep) return ep;
+  }
+  die('The panel server did not come up within 8 s.');
+  return null;
+}
+
+async function cmdUi(argv) {
+  const server = require('../src/ui/server');
+  const has = (f) => argv.includes(f);
+  const val = (f) => {
+    const i = argv.indexOf(f);
+    return i >= 0 && argv[i + 1] != null ? argv[i + 1] : null;
+  };
+  const demo = has('--demo');
+  if (has('--serve')) {
+    const portArg = val('--port');
+    const port = portArg == null ? 0 : Number(portArg);
+    if (!Number.isInteger(port) || port < 0 || port > 65535) die('Usage: claude-switch ui --serve [--demo] [--port n]');
+    const r = await server.serve({ demo, port, demoVariant: val('--demo-variant') || undefined });
+    process.stdout.write(`${r.url}\n`);
+    if (r.reused) process.exit(0);
+    return new Promise(() => {}); // runs until idle exit, /api/quit or a signal
+  }
+  if (has('--url')) {
+    const ep = await server.liveEndpoint({ demo });
+    if (!ep) die('No panel server is running. Start one with `claude-switch ui`.');
+    return process.stdout.write(`${server.urlOf(ep)}\n`);
+  }
+  if (has('--stop')) {
+    const ep = await server.liveEndpoint({ demo });
+    if (!ep) return process.stdout.write('No panel server is running.\n');
+    const r = await server.request(ep, 'POST', '/api/quit', {});
+    return process.stdout.write(r && r.status === 200 ? `Stopped the panel server (pid ${ep.pid}).\n` : 'The panel server did not answer the stop request.\n');
+  }
+  const ep = await ensureUiServer(demo);
+  const url = server.urlOf(ep);
+  const { execFileSync } = require('child_process');
+  const fs = require('fs');
+  if (!has('--browser') && !demo && fs.existsSync(APP_PATH)) {
+    execFileSync('/usr/bin/open', ['-a', 'Claude Switch'], { stdio: 'ignore' });
+    return process.stdout.write('Opened Claude Switch.\n');
+  }
+  execFileSync('/usr/bin/open', [url], { stdio: 'ignore' });
+  return process.stdout.write(`Opened ${url.replace(/\?t=.*/, '')} in the browser.\n`);
+}
+
+function plistValue(key) {
+  const { spawnSync } = require('child_process');
+  const r = spawnSync('/usr/bin/plutil', ['-extract', key, 'raw', '-o', '-', `${APP_PATH}/Contents/Info.plist`], { encoding: 'utf8' });
+  return r.status === 0 ? r.stdout.trim() : null;
+}
+
+function cmdApp(sub) {
+  const fs = require('fs');
+  const path = require('path');
+  if (sub === 'install') {
+    const script = path.join(REPO_ROOT, 'app', 'build.sh');
+    if (!fs.existsSync(script)) die(`Cannot install: ${script} does not exist yet.`);
+    const { spawnSync } = require('child_process');
+    const r = spawnSync('/bin/bash', [script, process.execPath, REPO_ROOT, '/Applications'], { stdio: 'inherit' });
+    if (r.error) die(`build.sh failed to start: ${r.error.message}`);
+    return process.exit(r.status == null ? 1 : r.status);
+  }
+  if (sub === 'uninstall') {
+    if (!fs.existsSync(APP_PATH)) return process.stdout.write('Claude Switch.app is not installed.\n');
+    const id = plistValue('CFBundleIdentifier');
+    if (id !== APP_BUNDLE_ID) die(`Refusing to remove ${APP_PATH}: its bundle id is ${id || 'unreadable'}, not ${APP_BUNDLE_ID}.`);
+    fs.rmSync(APP_PATH, { recursive: true, force: false });
+    return process.stdout.write(`Removed ${APP_PATH}.\n`);
+  }
+  if (sub === 'status') {
+    if (!fs.existsSync(APP_PATH)) return process.stdout.write(`not installed (${APP_PATH} does not exist)\n`);
+    const id = plistValue('CFBundleIdentifier');
+    return process.stdout.write(
+      `installed: ${APP_PATH}\n` +
+        `bundle id: ${id || '(unreadable)'}${id && id !== APP_BUNDLE_ID ? ' (NOT ours)' : ''}\n` +
+        `node:      ${plistValue('CSNodePath') || '(missing)'}\n` +
+        `repo:      ${plistValue('CSRepoPath') || '(missing)'}\n`
+    );
+  }
+  return die('Usage: claude-switch app <install|uninstall|status>');
+}
+
 function help() {
   process.stdout.write(
     `claude-switch — unattended multi-account switcher for Claude Code\n\n` +
@@ -266,6 +419,11 @@ function help() {
       `                                  clicking the statusline does the same\n` +
       `  claude-switch wrap install      make plain \`claude\` auto-switch (no need to type \`run\`)\n` +
       `  claude-switch wrap uninstall    remove the transparent \`claude\` wrapper\n` +
+      `  claude-switch ui [--browser]    open the panel (the app when installed, else the browser)\n` +
+      `  claude-switch ui --serve [--demo] [--port n]  run the panel server in the foreground\n` +
+      `  claude-switch ui --url | --stop print the panel URL (with its token) / stop the server\n` +
+      `  claude-switch app install|uninstall|status    build/remove/inspect /Applications/Claude Switch.app\n` +
+      `  claude-switch usage [label] [--json] [--no-measure] [--refresh]  accounts and their windows, measured\n` +
       `  claude-switch help\n\n` +
       `Setup (once per account):\n` +
       `  claude              # log in via browser as account 1\n` +
@@ -388,6 +546,12 @@ function main() {
       }
       return die('Usage: claude-switch wrap <install|uninstall|status>');
     }
+    case 'ui':
+      return cmdUi(argv.slice(1));
+    case 'app':
+      return cmdApp(positional[1]);
+    case 'usage':
+      return require('../src/ui/cli-usage').run(argv.slice(1));
     case 'help':
     case '--help':
     case '-h':
@@ -398,7 +562,11 @@ function main() {
   }
 }
 
-Promise.resolve(main()).catch((e) => {
-  process.stderr.write(`claude-switch: ${e && e.message ? e.message : e}\n`);
-  process.exit(1);
-});
+if (require.main === module) {
+  Promise.resolve(main()).catch((e) => {
+    process.stderr.write(`claude-switch: ${e && e.message ? e.message : e}\n`);
+    process.exit(1);
+  });
+}
+
+module.exports = { listMeasuredLine };

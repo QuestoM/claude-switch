@@ -1,0 +1,1355 @@
+'use strict';
+
+/**
+ * Accounts and their limit windows, keyed by accountUuid (SPEC section 2,
+ * contract section 2).
+ *
+ * Sources merged per account:
+ *   a. the claude-switch vault (labels, identity, dead-login marks, token expiry)
+ *   b. Keychain logins: the shared one and each ~/.claude-envs/<name>, read
+ *      from the COFOUNDER feed when it is available, natively otherwise
+ *   c. estimates/<id>.json (always provenance "estimate")
+ *   d. fresh status-line samples rate/*.json, attributed to the login whose
+ *      config dir runs the reporting session (provenance "sample")
+ *   e. usage/<accountKey>.json, readings this module measured itself
+ *
+ * Provenance rules: per window kind the newest reading wins, except that an
+ * estimate never outranks a measured or sampled reading; a measured reading
+ * older than 30 minutes is an estimate; a reading whose reset instant has
+ * passed has percent null and expired true. Nothing is computed forward.
+ *
+ * Token rules (SPEC "Token handling"): tokens live only in local variables of
+ * the measuring call and go only into the Authorization header. A Keychain
+ * login is never refreshed here. A vault account is refreshed only when the
+ * caller passes allowRefresh, only through health.verifyAccount, never when
+ * its refresh token equals a Keychain item's, and the active shared login is
+ * always measured through the Keychain item.
+ */
+
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const crypto = require('crypto');
+const childProcess = require('child_process');
+const cfg = require('../config');
+const vaultMod = require('../vault');
+const creds = require('../creds');
+const health = require('../health');
+const { writeJsonLocked, ensureDir } = require('../util');
+const usage = require('./usage');
+const cofounderMod = require('./cofounder');
+
+const MEASURED_FRESH_MS = 30 * 60 * 1000;
+const SAMPLE_FRESH_MS = 10 * 60 * 1000;
+const AUTO_STALE_MS = 10 * 60 * 1000;
+const ACCESS_SLACK_MS = 60 * 1000;
+const SHARED_SERVICE = 'Claude Code-credentials';
+const ENV_PREFIX = 'Claude Code-credentials-';
+
+const usageDir = () => path.join(cfg.switchHome, 'usage');
+
+// --- small helpers -------------------------------------------------------------
+
+function pad2(n) {
+  return String(n).padStart(2, '0');
+}
+function fmtLocal(ms) {
+  if (ms == null) return '?';
+  const d = new Date(ms);
+  return `${pad2(d.getDate())}.${pad2(d.getMonth() + 1)} ${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+}
+function isUuid(s) {
+  return typeof s === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(s);
+}
+function safeName(key) {
+  return String(key).replace(/[^A-Za-z0-9._-]/g, '_');
+}
+function readJson(fsx, file) {
+  try {
+    return JSON.parse(fsx.readFileSync(file, 'utf8'));
+  } catch (_) {
+    return null;
+  }
+}
+function envService(dir) {
+  return ENV_PREFIX + crypto.createHash('sha256').update(dir).digest('hex').slice(0, 8);
+}
+
+const KIND_ORDER = (k) => (k === 'five_hour' ? 0 : k === 'weekly_all' ? 1 : k.startsWith('weekly_scoped:') ? 2 : 3);
+
+function kindLabel(kind, scopeName) {
+  if (kind === 'five_hour') return '5 שעות';
+  if (kind === 'weekly_all') return 'שבועי (הכל)';
+  if (kind.startsWith('weekly_scoped:')) {
+    const key = kind.slice('weekly_scoped:'.length);
+    const name = scopeName || (key === 'fable' ? 'Fable' : key);
+    return `שבועי ${name}`;
+  }
+  return kind;
+}
+
+const USERS_HE = { donna: 'דונה' };
+
+const STATE_FROM_FEED = {
+  ok: 'ok',
+  expired: 'expired',
+  no_login: 'no_login',
+  no_keychain: 'no_login',
+  invalid_login: 'invalid',
+  unreachable: 'ok',
+  unknown_login: 'unknown',
+};
+
+function planFromTier(tier, sub) {
+  const t = String(tier || '');
+  const m = t.match(/max_(\d+)x/i);
+  if (m) return `Max ${m[1]}x`;
+  if (/max/i.test(t) || /max/i.test(String(sub || ''))) return 'Max';
+  if (/pro/i.test(t) || /pro/i.test(String(sub || ''))) return 'Pro';
+  if (/team/i.test(t) || /team/i.test(String(sub || ''))) return 'Team';
+  return null;
+}
+
+function resolveDeps(deps = {}) {
+  return {
+    home: deps.home || os.homedir(),
+    fs: deps.fs || fs,
+    execFile: deps.execFile || childProcess.execFile,
+    keychainRead: deps.keychainRead || null,
+    fetch: deps.fetch || null,
+    fetchProfile: deps.fetchProfile || creds.fetchProfile,
+    refreshBlob: deps.refreshBlob || creds.refreshBlob,
+    cofounder: deps.cofounder || cofounderMod,
+    vault: deps.vault || vaultMod,
+    sessions: deps.sessions || null,
+    measureTimeoutMs: deps.measureTimeoutMs || 12000,
+    psList: deps.psList || null,
+    pidAlive: deps.pidAlive || null,
+  };
+}
+
+// --- Keychain (read only) --------------------------------------------------------
+
+/**
+ * Read one Keychain item. Three outcomes, never more:
+ *   {found: true, oauth}          a readable blob with the oauth key
+ *   {found: false}                a clean "no such item" (security exit 44)
+ *   {found: null, error}          anything else: timeout, locked keychain,
+ *                                 other exit status, spawn error, empty
+ *                                 output, unparsable JSON, no oauth key
+ * Callers that guard a refresh must treat found:null as "cannot tell".
+ * The token values stay in the returned oauth object, which callers keep in
+ * locals and never return. An injected deps.keychainRead returns the raw blob
+ * string, null for a clean not-found, and throws (or rejects) for an error.
+ */
+function parseBlob(raw) {
+  const text = String(raw == null ? '' : raw).replace(/\n$/, '');
+  if (!text.trim()) return { found: null, oauth: null, error: 'empty output' };
+  let o;
+  try {
+    o = JSON.parse(text);
+  } catch (_) {
+    return { found: null, oauth: null, error: 'blob is not JSON' };
+  }
+  const oauth = o && typeof o === 'object' ? o[cfg.OAUTH_KEY] : null;
+  if (!oauth || typeof oauth !== 'object') return { found: null, oauth: null, error: `blob has no ${cfg.OAUTH_KEY}` };
+  return { found: true, oauth };
+}
+
+function keychainOauth(service, d) {
+  if (d.keychainRead) {
+    return Promise.resolve()
+      .then(() => d.keychainRead(service))
+      .then(
+        (raw) => (raw === null || raw === undefined ? { found: false, oauth: null } : parseBlob(raw)),
+        (e) => ({ found: null, oauth: null, error: String((e && e.message) || e || 'read failed').slice(0, 200) })
+      );
+  }
+  return new Promise((resolve) => {
+    try {
+      d.execFile(
+        'security',
+        ['find-generic-password', '-s', service, '-a', cfg.keychainAccount, '-w'],
+        { timeout: 10000, encoding: 'utf8', maxBuffer: 4 * 1024 * 1024 },
+        (err, stdout, stderr) => {
+          if (err) {
+            if (err.killed || err.signal) return resolve({ found: null, oauth: null, error: 'security timed out' });
+            if (err.code === 44 || /could not be found/i.test(String(stderr || ''))) return resolve({ found: false, oauth: null });
+            const why = String(stderr || err.message || '').trim().split('\n').pop() || `exit ${err.code}`;
+            return resolve({ found: null, oauth: null, error: `security: ${why}`.slice(0, 200) });
+          }
+          resolve(parseBlob(stdout));
+        }
+      );
+    } catch (e) {
+      resolve({ found: null, oauth: null, error: `spawn: ${String((e && e.message) || e)}`.slice(0, 200) });
+    }
+  });
+}
+
+function oauthMeta(oauth) {
+  const o = oauth || {};
+  return {
+    accountUuid: typeof o.accountUuid === 'string' ? o.accountUuid : null,
+    expiresAt: typeof o.expiresAt === 'number' ? o.expiresAt : null,
+    refreshTokenExpiresAt: typeof o.refreshTokenExpiresAt === 'number' ? o.refreshTokenExpiresAt : null,
+    hasAccess: typeof o.accessToken === 'string' && o.accessToken.length > 0,
+    hasRefresh: typeof o.refreshToken === 'string' && o.refreshToken.length > 0,
+    plan: planFromTier(o.rateLimitTier, o.subscriptionType),
+  };
+}
+
+/** The Keychain logins this machine holds: shared first, then each env dir. */
+function keychainLoginDefs(d) {
+  const out = [{ id: 'shared', kind: 'shared', name: 'shared', dir: path.join(d.home, '.claude'), service: SHARED_SERVICE }];
+  const root = path.join(d.home, '.claude-envs');
+  let names = [];
+  try {
+    names = d.fs.readdirSync(root).sort();
+  } catch (_) {
+    names = [];
+  }
+  for (const n of names) {
+    if (n.startsWith('.')) continue;
+    const dir = path.join(root, n);
+    try {
+      if (!d.fs.statSync(dir).isDirectory()) continue;
+    } catch (_) {
+      continue;
+    }
+    out.push({ id: `env:${n}`, kind: 'env', name: n, dir, service: envService(dir) });
+  }
+  return out;
+}
+
+function identityFromDir(d, def) {
+  const file = def.kind === 'shared' ? path.join(d.home, '.claude.json') : path.join(def.dir, '.claude.json');
+  const j = readJson(d.fs, file);
+  return (j && j.oauthAccount) || null;
+}
+
+// --- readings ------------------------------------------------------------------
+
+function storeFile(key) {
+  return path.join(usageDir(), `${safeName(key)}.json`);
+}
+function loadStore(d, key) {
+  const s = readJson(d.fs, storeFile(key));
+  return s && typeof s === 'object' ? s : null;
+}
+function saveStore(key, store) {
+  ensureDir(usageDir(), 0o700);
+  writeJsonLocked(storeFile(key), store);
+}
+
+function estimateReadings(d, vaultId) {
+  const e = readJson(d.fs, path.join(cfg.estimatesDir, `${safeName(vaultId)}.json`));
+  if (!e || typeof e !== 'object') return [];
+  const at = typeof e.updatedAt === 'number' ? e.updatedAt : null;
+  const origin = `הערכה של claude-switch מדגימה ישנה של שורת המצב (${vaultId})`;
+  const out = [];
+  if (typeof e.fhPct === 'number') out.push({ kind: 'five_hour', percent: e.fhPct, resetsAt: e.fhResetsAt || null, at, provenance: 'estimate', origin, via: `estimates/${vaultId}` });
+  if (typeof e.sdPct === 'number') out.push({ kind: 'weekly_all', percent: e.sdPct, resetsAt: e.sdResetsAt || null, at, provenance: 'estimate', origin, via: `estimates/${vaultId}` });
+  return out;
+}
+
+function sanitizeCwd(cwd) {
+  return String(cwd).replace(/[^a-zA-Z0-9]/g, '-');
+}
+
+/** Last write of a session's transcript under <dir>/projects, or null. */
+function transcriptMtime(d, dir, sessionId, cwd) {
+  const proj = path.join(dir, 'projects');
+  const file = `${sessionId}.jsonl`;
+  if (cwd) {
+    try {
+      return d.fs.statSync(path.join(proj, sanitizeCwd(cwd), file)).mtimeMs;
+    } catch (_) {
+      /* scan below */
+    }
+  }
+  let subs = [];
+  try {
+    subs = d.fs.readdirSync(proj);
+  } catch (_) {
+    return null;
+  }
+  for (const s of subs) {
+    try {
+      return d.fs.statSync(path.join(proj, s, file)).mtimeMs;
+    } catch (_) {
+      /* next */
+    }
+  }
+  return null;
+}
+
+/**
+ * Fresh status-line samples, each attributed to the login whose config dir
+ * runs the reporting session (sessions/<ppid>.json there, same session id).
+ * A sample's age is that of the session's last transcript write, not of the
+ * file: the relay rewrites the file every render with the numbers of the
+ * session's last API response. On the shared login a session born before the
+ * current activation counts only once its transcript moved after it.
+ *   loginDirs: [{id, dir, key, activatedAt}]
+ * -> [{loginId, key, kind, percent, resetsAt, at, sessionId}]
+ */
+function attributeSamples(d, loginDirs, now) {
+  let names = [];
+  try {
+    names = d.fs.readdirSync(cfg.rateDir);
+  } catch (_) {
+    return [];
+  }
+  const out = [];
+  for (const n of names) {
+    if (n.startsWith('.') || !n.endsWith('.json')) continue;
+    const s = readJson(d.fs, path.join(cfg.rateDir, n));
+    if (!s || typeof s.ts !== 'number' || now - s.ts > SAMPLE_FRESH_MS) continue;
+    if (!s.five_hour && !s.seven_day) continue;
+    if (!s.ppid || !s.session_id) continue;
+    let owner = null;
+    let sess = null;
+    for (const ld of loginDirs) {
+      const j = readJson(d.fs, path.join(ld.dir, 'sessions', `${s.ppid}.json`));
+      if (j && j.sessionId === s.session_id) {
+        owner = ld;
+        sess = j;
+        break;
+      }
+    }
+    if (!owner || !owner.key) continue;
+    const tAt = transcriptMtime(d, owner.dir, s.session_id, sess.cwd);
+    if (tAt == null) continue;
+    const at = Math.min(s.ts, tAt);
+    if (now - at > SAMPLE_FRESH_MS) continue;
+    if (owner.activatedAt) {
+      const born = typeof sess.startedAt === 'number' ? sess.startedAt : null;
+      const adopted = (born != null && born >= owner.activatedAt - 5000) || tAt >= owner.activatedAt + 2000;
+      if (!adopted) continue;
+    }
+    for (const [src, kind] of [['five_hour', 'five_hour'], ['seven_day', 'weekly_all']]) {
+      const w = s[src];
+      if (!w || typeof w.used_percentage !== 'number') continue;
+      out.push({
+        loginId: owner.id,
+        key: owner.key,
+        kind,
+        percent: w.used_percentage,
+        resetsAt: typeof w.resets_at === 'number' ? Math.round(w.resets_at * 1000) : null,
+        at,
+        sessionId: s.session_id,
+      });
+    }
+  }
+  return out;
+}
+
+/**
+ * Per kind, the reading that is shown. Input readings:
+ *   {kind, percent, resetsAt, at, provenance: measured|sample|estimate, origin, via?, scopeName?}
+ * Output: the contract's Window objects, ordered 5h, weekly all, scoped, rest.
+ */
+function mergeWindows(readings, now) {
+  const byKind = new Map();
+  for (const r of readings || []) {
+    if (!r || !r.kind) continue;
+    let provenance = r.provenance || 'estimate';
+    let origin = r.origin || '';
+    if (provenance === 'measured' && (r.at == null || now - r.at > MEASURED_FRESH_MS)) {
+      provenance = 'estimate';
+      origin = `מדידה ישנה - ${origin}`;
+    }
+    if (provenance === 'sample' && (r.at == null || now - r.at > SAMPLE_FRESH_MS)) {
+      provenance = 'estimate';
+      origin = `דגימה ישנה - ${origin}`;
+    }
+    const expired = r.resetsAt != null && r.resetsAt <= now;
+    const w = {
+      kind: r.kind,
+      label: kindLabel(r.kind, r.scopeName),
+      percent: expired ? null : typeof r.percent === 'number' ? r.percent : null,
+      resetsAt: r.resetsAt != null ? r.resetsAt : null,
+      provenance: typeof r.percent === 'number' || expired ? provenance : 'unknown',
+      origin,
+      at: r.at != null ? r.at : null,
+      expired,
+    };
+    if (r.via) w.via = r.via;
+    if (!byKind.has(r.kind)) byKind.set(r.kind, []);
+    byKind.get(r.kind).push(w);
+  }
+  const tier = (w) => (w.provenance === 'measured' || w.provenance === 'sample' ? 1 : 0);
+  const out = [];
+  for (const list of byKind.values()) {
+    list.sort((a, b) => {
+      if (a.expired !== b.expired) return a.expired ? 1 : -1;
+      if (tier(a) !== tier(b)) return tier(b) - tier(a);
+      return (b.at || 0) - (a.at || 0);
+    });
+    out.push(list[0]);
+  }
+  out.sort((a, b) => KIND_ORDER(a.kind) - KIND_ORDER(b.kind) || a.kind.localeCompare(b.kind));
+  return out;
+}
+
+// --- collect -------------------------------------------------------------------
+
+const BY_DATE = 'לפי התאריך השמור; לא נבדק מול השרת';
+
+/**
+ * True when the only evidence that a vault login is dead is local arithmetic
+ * on its stored refreshTokenExpiresAt (health.plan's "refresh token past its
+ * expiry"), never a server rejection. Such a login may be retried once on an
+ * explicit request (measure retryDead).
+ */
+function deadByDate(a, now) {
+  const m = creds.tokenMeta(a.credentials || '');
+  if (!m.hasRefresh) return false;
+  if (a.invalidSince) return /past its expiry/i.test(String(a.invalidReason || ''));
+  return m.refreshTokenExpiresAt != null && m.refreshTokenExpiresAt <= now;
+}
+
+function vaultLoginState(a, now) {
+  const m = creds.tokenMeta(a.credentials || '');
+  if (deadByDate(a, now)) {
+    const since = a.invalidSince ? `כניסה מתה מאז ${fmtLocal(a.invalidSince)} ` : 'כניסה מתה ';
+    const when = m.refreshTokenExpiresAt != null ? ` (טוקן הרענון פג ב-${fmtLocal(m.refreshTokenExpiresAt)})` : '';
+    return { state: 'invalid', reason: `${since}${BY_DATE}${when}`, byDate: true };
+  }
+  if (a.invalidSince) {
+    return { state: 'invalid', reason: `כניסה מתה מאז ${fmtLocal(a.invalidSince)} (${a.invalidReason || 'נדחתה'})` };
+  }
+  if (!a.credentials || !m.hasRefresh) return { state: 'no_login', reason: 'אין כניסה שמורה בכספת' };
+  if (!m.hasAccess || m.expiresAt == null || m.expiresAt <= now + ACCESS_SLACK_MS) {
+    return { state: 'expired', reason: m.expiresAt ? `הטוקן פג ב-${fmtLocal(m.expiresAt)}` : 'הטוקן פג' };
+  }
+  return { state: 'ok', reason: null };
+}
+
+function keychainLoginState(meta, found, now, error) {
+  if (found === null) return { state: 'unknown', reason: `קריאת ה-Keychain נכשלה (${error || 'לא ידוע'}); לא ידוע אם יש כניסה` };
+  if (!found || (!meta.hasAccess && !meta.hasRefresh)) return { state: 'no_login', reason: 'אין כניסה ב-Keychain' };
+  if (!meta.hasAccess || (meta.expiresAt != null && meta.expiresAt <= now + ACCESS_SLACK_MS)) {
+    return { state: 'expired', reason: meta.expiresAt ? `הטוקן פג ב-${fmtLocal(meta.expiresAt)}` : 'הטוקן פג' };
+  }
+  return { state: 'ok', reason: null };
+}
+
+/**
+ * Everything needed for the accounts screen and for measure(), minus secrets.
+ * Returns {data: AccountsData, internal} where internal maps login ids to the
+ * non-secret facts measure() needs (service, feed name, vault id).
+ */
+async function build({ now, deps }) {
+  const d = resolveDeps(deps);
+  const errors = [];
+
+  // a. vault
+  let v;
+  try {
+    v = d.vault.load();
+  } catch (e) {
+    v = { accounts: [] };
+    errors.push(`vault: ${e.message}`);
+  }
+  const activeId = (d.vault.readActiveId && d.vault.readActiveId()) || v.activeId || null;
+
+  // b. Keychain logins: feed first, native for the rest
+  let cofAvailable = false;
+  let cofError = null;
+  let feed = null;
+  try {
+    cofAvailable = !!d.cofounder.available();
+  } catch (_) {
+    cofAvailable = false;
+  }
+  if (cofAvailable) {
+    feed = await d.cofounder.call('accounts', [], { timeoutMs: 15000 });
+    if (!feed || feed.ok === false || !Array.isArray(feed.logins)) {
+      cofError = (feed && feed.error) || 'feed returned no logins';
+      feed = null;
+    }
+  }
+
+  const defs = keychainLoginDefs(d);
+  const logins = []; // {rec (public), key, internal}
+  const feedNames = new Set();
+  if (feed) {
+    for (const l of feed.logins) {
+      if (!l || !l.name) continue;
+      feedNames.add(l.name);
+      const isShared = l.name === 'shared' || l.env === false;
+      const id = isShared ? 'shared' : `env:${l.name}`;
+      const exp = typeof l.token_expires_at === 'number' ? l.token_expires_at : null;
+      let state;
+      let reason = null;
+      if (!l.account && exp == null) state = 'no_login';
+      else if (exp != null && exp <= now + ACCESS_SLACK_MS) state = 'expired';
+      else state = STATE_FROM_FEED[l.state] || 'ok';
+      if (state === 'expired') reason = exp ? `הטוקן פג ב-${fmtLocal(exp)}` : 'הטוקן פג';
+      else if (state === 'no_login') reason = 'אין כניסה ב-Keychain';
+      else if (state === 'invalid') reason = 'שרת השימוש דחה את הטוקן';
+      const def = defs.find((x) => x.id === id) || { dir: l.dir };
+      const ident = def.dir ? identityFromDir(d, Object.assign({ kind: isShared ? 'shared' : 'env' }, def)) : null;
+      const label = isShared ? l.switch_label || activeId || 'shared' : l.name;
+      const email = typeof l.label === 'string' && l.label.includes('@') && !l.label.startsWith('claude-switch:') ? l.label : null;
+      logins.push({
+        key: l.account || `login:${id}`,
+        rec: {
+          id,
+          kind: isShared ? 'shared' : 'env',
+          label,
+          activeShared: false,
+          state,
+          stateReason: reason,
+          accessExpiresAt: exp,
+          loginExpiresAt: null,
+          invalidSince: null,
+          users: (Array.isArray(l.users) ? l.users : []).map((u) => USERS_HE[u] || u),
+          sessionCount: 0,
+        },
+        internal: {
+          source: 'cofounder',
+          feedName: l.name,
+          dir: l.dir || def.dir || null,
+          service: def.service || null,
+          hasRefresh: !!l.has_refresh,
+          email: email || (ident && ident.accountUuid === l.account ? ident.emailAddress : null),
+          org: ident && ident.accountUuid === l.account ? ident.organizationName || null : null,
+          plan: ident && ident.accountUuid === l.account ? ident.planDisplayName || null : null,
+          feedWindows: Array.isArray(l.windows) ? l.windows : [],
+          measuredAt: typeof l.measured_at === 'number' ? l.measured_at : null,
+          windowsAt: typeof l.windows_measured_at === 'number' ? l.windows_measured_at : typeof l.measured_at === 'number' ? l.measured_at : null,
+          feedState: l.state || null,
+        },
+      });
+    }
+  }
+  const nativeDefs = defs.filter((x) => !feedNames.has(x.name) && !(x.kind === 'shared' && feedNames.has('shared')));
+  const reads = await Promise.all(nativeDefs.map((def) => keychainOauth(def.service, d)));
+  nativeDefs.forEach((def, i) => {
+    const kc = reads[i];
+    const meta = oauthMeta(kc.oauth);
+    // An env dir without a Keychain item is still a login slot: it is shown.
+    const st = keychainLoginState(meta, kc.found, now, kc.error);
+    const ident = identityFromDir(d, def);
+    const sameIdent = ident && meta.accountUuid && ident.accountUuid === meta.accountUuid;
+    logins.push({
+      key: meta.accountUuid || `login:${def.id}`,
+      rec: {
+        id: def.id,
+        kind: def.kind,
+        label: def.kind === 'shared' ? activeId || 'shared' : def.name,
+        activeShared: false,
+        state: st.state,
+        stateReason: st.reason,
+        accessExpiresAt: meta.expiresAt,
+        loginExpiresAt: meta.refreshTokenExpiresAt,
+        invalidSince: null,
+        users: [],
+        sessionCount: 0,
+      },
+      internal: {
+        source: 'native',
+        dir: def.dir,
+        service: def.service,
+        hasRefresh: meta.hasRefresh,
+        email: sameIdent ? ident.emailAddress || null : null,
+        org: sameIdent ? ident.organizationName || null : null,
+        plan: (sameIdent && ident.planDisplayName) || meta.plan,
+      },
+    });
+  });
+  const shared = logins.find((l) => l.rec.id === 'shared') || null;
+  const sharedKey = shared && isUuid(shared.key) ? shared.key : null;
+
+  // a (cont.). vault logins
+  for (const a of v.accounts || []) {
+    if (!a || !a.id) continue;
+    const ident = a.identity || {};
+    const uuid = isUuid(ident.accountUuid) ? ident.accountUuid : null;
+    const key = uuid || `label:${a.id}`;
+    const isActive = a.id === activeId && (!sharedKey || !uuid || uuid === sharedKey);
+    const meta = creds.tokenMeta(a.credentials || '');
+    let st = vaultLoginState(a, now);
+    let accessExpiresAt = meta.expiresAt;
+    let loginExpiresAt = meta.refreshTokenExpiresAt;
+    if (isActive && shared) {
+      st = { state: shared.rec.state, reason: 'הכניסה המשותפת, פעילה עכשיו - נמדדת דרך ה-Keychain' };
+      accessExpiresAt = shared.rec.accessExpiresAt;
+      // The vault copy of the live login is stale; the Keychain item is the login.
+      if (shared.internal.source === 'native') loginExpiresAt = shared.rec.loginExpiresAt;
+    }
+    logins.push({
+      key,
+      rec: {
+        id: `vault:${a.id}`,
+        kind: 'vault',
+        label: a.id,
+        activeShared: isActive,
+        state: st.state,
+        stateReason: st.reason,
+        accessExpiresAt,
+        loginExpiresAt,
+        invalidSince: a.invalidSince || null,
+        users: [],
+        sessionCount: 0,
+      },
+      internal: {
+        source: 'vault',
+        vaultId: a.id,
+        hasRefresh: meta.hasRefresh,
+        deadByDate: !isActive && !!st.byDate,
+        email: ident.emailAddress || null,
+        org: ident.organizationName || null,
+        plan: ident.planDisplayName || null,
+      },
+    });
+  }
+  if (activeId && shared && sharedKey) {
+    const va = (v.accounts || []).find((a) => a.id === activeId);
+    const vu = va && va.identity && va.identity.accountUuid;
+    if (vu && vu !== sharedKey) {
+      shared.rec.stateReason = `ה-Keychain המשותף שייך לחשבון אחר מזה ש-claude-switch רשם (${activeId})`;
+    }
+  }
+
+  // sessions per login
+  if (d.sessions && Array.isArray(d.sessions.sessions)) {
+    const counts = {};
+    for (const s of d.sessions.sessions) {
+      const id = s && s.login && s.login.id;
+      if (id) counts[id] = (counts[id] || 0) + 1;
+    }
+    for (const l of logins) l.rec.sessionCount = counts[l.rec.id] || 0;
+  }
+
+  // group by key
+  const groups = new Map();
+  for (const l of logins) {
+    if (!groups.has(l.key)) groups.set(l.key, []);
+    groups.get(l.key).push(l);
+  }
+
+  // d. samples
+  const activeVault = (v.accounts || []).find((a) => a.id === activeId);
+  const loginDirs = logins
+    .filter((l) => l.rec.kind !== 'vault' && l.internal.dir)
+    .map((l) => ({
+      id: l.rec.id,
+      dir: l.internal.dir,
+      key: isUuid(l.key) ? l.key : null,
+      activatedAt: l.rec.kind === 'shared' && activeVault ? activeVault.lastActivatedAt || null : null,
+    }));
+  const samples = attributeSamples(d, loginDirs, now);
+
+  const accounts = [];
+  const internal = { logins: new Map(), accounts: new Map() };
+  for (const [key, group] of groups) {
+    const pick = (f) => {
+      for (const src of ['vault', 'native', 'cofounder']) {
+        for (const l of group) if (l.internal.source === src && l.internal[f]) return l.internal[f];
+      }
+      return null;
+    };
+    const readings = [];
+    // b. feed windows
+    for (const l of group) {
+      if (l.internal.source !== 'cofounder') continue;
+      for (const w of l.internal.feedWindows) {
+        if (!w || !w.kind) continue;
+        readings.push({
+          kind: String(w.kind),
+          percent: typeof w.percent === 'number' ? w.percent : null,
+          resetsAt: typeof w.resets_at === 'number' ? w.resets_at : null,
+          at: l.internal.windowsAt,
+          provenance: 'measured',
+          origin: `שרת השימוש, דרך ${l.internal.feedName} (COFOUNDER)`,
+          via: `cofounder:${l.internal.feedName}`,
+        });
+      }
+    }
+    // e. own store
+    const store = loadStore(d, key);
+    if (store && Array.isArray(store.readings)) {
+      for (const r of store.readings) {
+        if (!r || !r.kind) continue;
+        readings.push({
+          kind: r.kind,
+          percent: r.percent,
+          resetsAt: r.resetsAt,
+          at: r.at,
+          provenance: 'measured',
+          origin: `שרת השימוש, דרך ${r.via || '?'}`,
+          via: r.via,
+          scopeName: r.scopeName,
+        });
+      }
+    }
+    // c. estimates
+    for (const l of group) if (l.internal.source === 'vault') readings.push(...estimateReadings(d, l.internal.vaultId));
+    // d. samples
+    for (const s of samples) {
+      if (s.key !== key) continue;
+      const login = group.find((l) => l.rec.id === s.loginId);
+      readings.push({
+        kind: s.kind,
+        percent: s.percent,
+        resetsAt: s.resetsAt,
+        at: s.at,
+        provenance: 'sample',
+        origin: `דגימה מסשן חי (${login ? login.rec.label : s.loginId})`,
+        via: `sample:${s.sessionId.slice(0, 8)}`,
+      });
+    }
+
+    // lastMeasure
+    let lastMeasure = { at: null, state: null, via: null };
+    if (store && store.lastMeasure && store.lastMeasure.at) lastMeasure = Object.assign({}, store.lastMeasure);
+    for (const l of group) {
+      if (l.internal.source === 'cofounder' && l.internal.measuredAt && (!lastMeasure.at || l.internal.measuredAt > lastMeasure.at)) {
+        lastMeasure = { at: l.internal.measuredAt, state: l.internal.feedState, via: `cofounder:${l.internal.feedName}` };
+      }
+    }
+
+    const m = planMeasure(group, now, shared);
+    const acc = {
+      key,
+      email: pick('email'),
+      org: pick('org'),
+      plan: pick('plan'),
+      logins: group.map((l) => l.rec).sort((a, b) => ({ shared: 0, env: 1, vault: 2 })[a.kind] - ({ shared: 0, env: 1, vault: 2 })[b.kind] || a.label.localeCompare(b.label)),
+      windows: mergeWindows(readings, now),
+      measure: Object.assign({ possible: m.how !== 'none', how: m.how, note: m.note }, m.retryDead ? { retryDead: true } : {}),
+      lastMeasure,
+    };
+    accounts.push(acc);
+    internal.accounts.set(key, { group, plan: m, readings });
+    for (const l of group) internal.logins.set(l.rec.id, l);
+  }
+  const rankA = (a) => (a.logins.some((l) => l.kind === 'shared') ? 0 : a.logins.some((l) => l.kind === 'env') ? 1 : 2);
+  accounts.sort((a, b) => rankA(a) - rankA(b) || String(a.email || a.key).localeCompare(String(b.email || b.key)));
+
+  const data = { accounts, cofounder: { available: cofAvailable && !cofError, error: cofError } };
+  if (errors.length) data.error = errors.join('; ');
+  return { data, internal, vaultSnapshot: v, activeId, d };
+}
+
+/** Which way an account can be measured right now, best first. */
+function planMeasure(group, now, shared) {
+  const options = [];
+  for (const l of group) {
+    const r = l.rec;
+    if (l.internal.source === 'cofounder') {
+      if (r.state === 'ok' || r.state === 'invalid') options.push({ rank: 0, how: 'cofounder', login: r.id, note: null });
+      else if (r.state === 'expired' && l.internal.hasRefresh)
+        options.push({ rank: 4, how: 'probe', login: r.id, note: `הטוקן של ${r.label} פג. מדידה דורשת תור קצר של Haiku על החשבון הזה (מדוד עם רענון)` });
+    } else if (l.internal.source === 'native') {
+      if (r.state === 'ok') options.push({ rank: 1, how: 'keychain', login: r.id, note: null });
+    } else if (l.internal.source === 'vault') {
+      if (r.activeShared) {
+        // Measured through the shared Keychain item, never the vault copy.
+        if (shared && !group.includes(shared) && shared.rec.state === 'ok') {
+          options.push({ rank: 1, how: shared.internal.source === 'cofounder' ? 'cofounder' : 'keychain', login: shared.rec.id, note: null });
+        }
+        continue;
+      }
+      if (r.state === 'ok') options.push({ rank: 2, how: 'vault', login: r.id, note: null });
+      else if (r.state === 'expired' && l.internal.hasRefresh)
+        options.push({ rank: 3, how: 'vault_refresh', login: r.id, note: `הטוקן של ${r.label} פג. מדידה דורשת רענון של הטוקן בכספת (מדוד עם רענון)` });
+      else if (r.state === 'invalid' && l.internal.deadByDate)
+        options.push({ rank: 5, how: 'vault_refresh', login: r.id, retryDead: true, note: `${r.label} מתה ${BY_DATE}. אפשר לנסות רענון אחד מול השרת (מדוד עם רענון, ניסיון חוזר)` });
+    }
+  }
+  options.sort((a, b) => a.rank - b.rank);
+  if (options.length) return options[0];
+  const dead = group.find((l) => l.rec.state === 'invalid');
+  const expiredKc = group.find((l) => l.internal.source === 'native' && l.rec.state === 'expired');
+  let note = 'אין כניסה שאפשר למדוד דרכה';
+  if (expiredKc) note = `הטוקן של ${expiredKc.rec.label} פג; רק ה-CLI של הכניסה מרענן אותו (או COFOUNDER עם תור Haiku)`;
+  else if (dead) note = 'כניסה מתה: נדרש login';
+  return { how: 'none', login: null, note };
+}
+
+async function collect({ now = Date.now(), deps } = {}) {
+  try {
+    const b = await build({ now, deps });
+    return b.data;
+  } catch (e) {
+    return { accounts: [], cofounder: { available: false, error: null }, error: String((e && e.message) || e) };
+  }
+}
+
+// --- measure -------------------------------------------------------------------
+
+function windowsFromParsed(parsed, at, via) {
+  return (parsed || []).map((w) => ({ kind: w.kind, percent: w.percent, resetsAt: w.resetsAt, at, via, scopeName: w.scopeName }));
+}
+
+function storeReading(key, email, { at, state, via, windows, windowStartedAt, keepReadings }) {
+  const prev = readJson(fs, storeFile(key)) || {};
+  const next = {
+    key,
+    email: email || prev.email || null,
+    updatedAt: at,
+    readings: keepReadings ? prev.readings || [] : windows,
+    windowStartedAt: windowStartedAt != null ? windowStartedAt : prev.windowStartedAt || null,
+    lastMeasure: { at, state, via },
+  };
+  try {
+    saveStore(key, next);
+  } catch (_) {
+    /* the reading is still returned */
+  }
+}
+
+const REASON = {
+  invalid: 'השרת דחה את הטוקן (401/403)',
+  rate_limited: 'השרת הגביל את הקריאה',
+  unreachable: 'שרת השימוש לא נגיש',
+  no_token: 'אין טוקן גישה',
+};
+
+/**
+ * Measure with an access token held in a local variable. Verifies whose
+ * token it is through the profile endpoint afterwards.
+ */
+async function measureWithToken(token, { key, email, via, holder, now, d, expect }) {
+  const r = await usage.fetchUsage(token, { fetchImpl: d.fetch || undefined, now, holder, timeoutMs: Math.min(10000, d.measureTimeoutMs) });
+  const out = { state: r.state, stateReason: r.ok ? null : REASON[r.state] || `HTTP ${r.status}`, identity: { email: null, accountUuid: null, matches: null }, throttled: !!r.throttled, storeKey: key };
+  if (r.throttled) {
+    out.stateReason = 'נמדד לפני פחות מ-20 שניות; מוצגת הקריאה הקודמת';
+    return out;
+  }
+  if (r.ok) {
+    let p = null;
+    try {
+      p = await d.fetchProfile(token);
+    } catch (_) {
+      p = null;
+    }
+    if (p && p.ok) {
+      out.identity.email = p.emailAddress || null;
+      out.identity.accountUuid = p.accountUuid || null;
+      let matches = null;
+      if (expect.uuid && p.accountUuid) matches = p.accountUuid === expect.uuid;
+      if (expect.email && p.emailAddress) matches = (matches !== false) && p.emailAddress.toLowerCase() === expect.email.toLowerCase();
+      out.identity.matches = matches;
+      if (p.accountUuid && isUuid(p.accountUuid)) out.storeKey = p.accountUuid;
+      if (matches === false) out.stateReason = `הטוקן שייך לחשבון אחר: ${p.emailAddress || p.accountUuid}`;
+    }
+    storeReading(out.storeKey, out.identity.email || email, { at: now, state: 'ok', via, windows: windowsFromParsed(r.windows, now, via), windowStartedAt: r.windowStartedAt });
+  } else {
+    storeReading(key, email, { at: now, state: r.state, via, keepReadings: true });
+  }
+  return out;
+}
+
+/** All Keychain refresh tokens, in memory, for the live-holder guard. */
+async function keychainHolders(d) {
+  const defs = keychainLoginDefs(d);
+  const reads = await Promise.all(defs.map((def) => keychainOauth(def.service, d)));
+  return defs.map((def, i) => ({ def, found: reads[i].found, error: reads[i].error || null, oauth: reads[i].oauth || {} }));
+}
+
+// --- vault refresh safety ---------------------------------------------------------
+
+const refreshLockFile = () => path.join(cfg.switchHome, 'vault-refresh.lock');
+const REFRESH_LOCK_STALE_MS = 60 * 1000;
+const WRITER_RE = /claude-switch(\.js)? (run|watch)\b/;
+
+function pidAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    return e && e.code === 'EPERM';
+  }
+}
+
+function defaultPsList(d) {
+  return new Promise((resolve, reject) => {
+    try {
+      d.execFile('ps', ['-axww', '-o', 'pid=,command='], { timeout: 5000, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 }, (err, stdout) => {
+        if (err || !String(stdout || '').trim()) return reject(err || new Error('empty process list'));
+        resolve(String(stdout));
+      });
+    } catch (e) {
+      reject(e);
+    }
+  });
+}
+
+/**
+ * Another claude-switch process that rotates tokens in the vault (the
+ * watcher or `run`) holds a whole-vault object across network awaits and
+ * saves all of it, so a refresh by the panel while it lives can be undone.
+ * -> {pid} when one is alive, {error} when that cannot be told, null when none.
+ */
+async function otherVaultWriter(d) {
+  const alive = d.pidAlive || pidAlive;
+  for (const f of [cfg.runLockFile, cfg.watchLockFile]) {
+    const j = readJson(fs, f);
+    const pid = j && Number(j.pid);
+    if (pid && pid !== process.pid && alive(pid)) return { pid };
+  }
+  let text;
+  try {
+    text = await (d.psList ? d.psList() : defaultPsList(d));
+  } catch (e) {
+    return { error: String((e && e.message) || e || 'ps failed') };
+  }
+  if (typeof text !== 'string' || !text.trim()) return { error: 'empty process list' };
+  for (const line of text.split('\n')) {
+    const m = line.match(/^\s*(\d+)\s+(.*)$/);
+    if (!m) continue;
+    const pid = Number(m[1]);
+    if (pid === process.pid) continue;
+    if (WRITER_RE.test(m[2])) return { pid };
+  }
+  return null;
+}
+
+/** Take <state dir>/vault-refresh.lock with O_EXCL. -> {ok} or {ok:false, pid}. */
+function takeRefreshLock(now, d) {
+  const file = refreshLockFile();
+  const alive = d.pidAlive || pidAlive;
+  ensureDir(cfg.switchHome, 0o700);
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const fd = fs.openSync(file, 'wx', 0o600);
+      try {
+        fs.writeFileSync(fd, JSON.stringify({ pid: process.pid, at: Date.now() }));
+      } finally {
+        fs.closeSync(fd);
+      }
+      return { ok: true };
+    } catch (e) {
+      if (!e || e.code !== 'EEXIST') return { ok: false, pid: null, error: String((e && e.message) || e) };
+    }
+    const j = readJson(fs, file);
+    let at = j && typeof j.at === 'number' ? j.at : null;
+    if (at == null) {
+      try {
+        at = fs.statSync(file).mtimeMs;
+      } catch (_) {
+        at = 0;
+      }
+    }
+    const pid = j && Number(j.pid);
+    const stale = Date.now() - at > REFRESH_LOCK_STALE_MS || !pid || !alive(pid);
+    if (!stale) return { ok: false, pid };
+    try {
+      fs.unlinkSync(file);
+    } catch (_) {
+      /* someone else replaced it; retry the exclusive create */
+    }
+  }
+  return { ok: false, pid: null, error: 'lock contention' };
+}
+
+function releaseRefreshLock() {
+  const file = refreshLockFile();
+  const j = readJson(fs, file);
+  if (j && Number(j.pid) === process.pid) {
+    try {
+      fs.unlinkSync(file);
+    } catch (_) {
+      /* already gone */
+    }
+  }
+}
+
+// The panel's own refreshes run one at a time in this process.
+let refreshChain = Promise.resolve();
+function serialRefresh(fn) {
+  const run = refreshChain.then(fn, fn);
+  refreshChain = run.then(
+    () => undefined,
+    () => undefined
+  );
+  return run;
+}
+
+function refreshTokenOf(credentials) {
+  try {
+    const rt = JSON.parse(credentials)[cfg.OAUTH_KEY].refreshToken;
+    return typeof rt === 'string' ? rt : null;
+  } catch (_) {
+    return null;
+  }
+}
+
+async function measureVault(login, acc, { allowRefresh, retryDead, now, d, activeId }) {
+  const id = login.internal.vaultId;
+  const base = { via: `vault:${id}`, refreshedToken: false };
+  const holders = await keychainHolders(d);
+
+  if (id === activeId) {
+    const sh = holders.find((h) => h.def.id === 'shared');
+    return measureKeychainOauth(sh, acc, { now, d, via: `shared (Keychain; הכניסה המשותפת של vault:${id})` });
+  }
+  const v = d.vault.load();
+  const a = (v.accounts || []).find((x) => x.id === id);
+  if (!a || !a.credentials) return Object.assign(base, { state: 'no_login', stateReason: 'אין כניסה שמורה בכספת' });
+  let oauth = {};
+  try {
+    oauth = JSON.parse(a.credentials)[cfg.OAUTH_KEY] || {};
+  } catch (_) {
+    oauth = {};
+  }
+  // Live-holder guard: compared in memory, against clean reads only.
+  const live = oauth.refreshToken
+    ? holders.find((h) => h.found === true && h.oauth.refreshToken && h.oauth.refreshToken === oauth.refreshToken)
+    : null;
+  if (live) {
+    return measureKeychainOauth(live, acc, { now, d, via: `${live.def.id} (Keychain; אותו טוקן רענון כמו vault:${id}, לכן לא מרוענן מהכספת)` });
+  }
+  const byDate = deadByDate(a, now);
+  const retry = byDate && allowRefresh && retryDead;
+  if ((a.invalidSince || byDate) && !retry) {
+    return Object.assign(base, {
+      state: 'invalid',
+      stateReason: byDate
+        ? `כניסה מתה ${BY_DATE}. ניסיון רענון אחד דורש בקשה מפורשת (retryDead)`
+        : `כניסה מתה מאז ${fmtLocal(a.invalidSince)}: נדרש login`,
+    });
+  }
+  const expect = { uuid: (a.identity && a.identity.accountUuid) || (isUuid(acc.key) ? acc.key : null), email: a.identity && a.identity.emailAddress };
+  const fresh = !retry && typeof oauth.accessToken === 'string' && typeof oauth.expiresAt === 'number' && oauth.expiresAt > now + ACCESS_SLACK_MS;
+  if (fresh) {
+    // No refresh: measuring with a fresh access token is safe whatever the Keychain says.
+    const r = await measureWithToken(oauth.accessToken, { key: acc.key, email: acc.email, via: `vault:${id}`, holder: `vault:${id}`, now, d, expect });
+    return Object.assign(base, r);
+  }
+  if (!allowRefresh) {
+    return Object.assign(base, { state: 'expired', stateReason: 'הטוקן פג. מדידה דורשת רענון של הטוקן בכספת (מדוד עם רענון)' });
+  }
+  const unreadable = holders.filter((h) => h.found !== true && h.found !== false);
+  if (unreadable.length) {
+    return Object.assign(base, {
+      state: 'unknown',
+      stateReason: `לא ניתן לוודא שאף כניסה חיה לא מחזיקה את אותו טוקן (קריאת ה-Keychain נכשלה: ${unreadable.map((h) => h.def.id).join(', ')})`,
+    });
+  }
+  return serialRefresh(() => refreshVaultAccount({ id, a, base, retry, expect, acc, now, d }));
+}
+
+async function refreshVaultAccount({ id, a, base, retry, expect, acc, now, d }) {
+  const lock = takeRefreshLock(now, d);
+  if (!lock.ok) {
+    return Object.assign(base, {
+      state: 'unknown',
+      stateReason: lock.pid ? `רענון אחר של הכספת רץ עכשיו (pid ${lock.pid}); נסה שוב בעוד רגע` : `לא ניתן לנעול את רענון הכספת (${lock.error || 'לא ידוע'})`,
+    });
+  }
+  let vr;
+  let copy;
+  let outcome = null; // 'saved' | 'theirs' | 'gone'
+  try {
+    const other = await otherVaultWriter(d);
+    if (other) {
+      return Object.assign(base, {
+        state: 'unknown',
+        stateReason: other.pid
+          ? `claude-switch אחר רץ עכשיו (pid ${other.pid}) והוא זה שמרענן טוקנים בכספת; נסה שוב כשהוא לא רץ`
+          : `לא ניתן לקרוא את רשימת התהליכים (${other.error}); לא מרעננים בלי לדעת שאין claude-switch אחר`,
+      });
+    }
+    // Re-read the account under the lock: the snapshot above may be old.
+    const v1 = d.vault.load();
+    const cur = (v1.accounts || []).find((x) => x.id === id) || a;
+    const before = cur.credentials;
+    const beforeRt = refreshTokenOf(before);
+    copy = JSON.parse(JSON.stringify(cur));
+    if (retry) {
+      // The stored expiry is the only reason it is called dead: let the server
+      // decide. The blob without that instant is used only for this attempt.
+      try {
+        const o = JSON.parse(copy.credentials);
+        delete o[cfg.OAUTH_KEY].refreshTokenExpiresAt;
+        if (o[cfg.OAUTH_KEY].expiresAt == null || o[cfg.OAUTH_KEY].expiresAt > now) o[cfg.OAUTH_KEY].expiresAt = now;
+        copy.credentials = JSON.stringify(o);
+      } catch (_) {
+        /* verifyAccount reports the bad blob */
+      }
+    }
+    vr = await health.verifyAccount(copy, { now, allowRefresh: true, fetchProfile: d.fetchProfile, refreshBlob: d.refreshBlob });
+    if (!vr.refreshed) copy.credentials = before; // only a successful refresh changes the stored blob
+
+    // Save: load fresh, write back only this account's fields. The refresh
+    // token decides whether the stored login is still the one we rotated.
+    const v2 = d.vault.load();
+    const a2 = (v2.accounts || []).find((x) => x.id === id);
+    if (!a2) {
+      outcome = 'gone';
+    } else if (refreshTokenOf(a2.credentials) !== beforeRt) {
+      outcome = 'theirs';
+    } else {
+      const FIELDS = vr.refreshed
+        ? ['credentials', 'lastCapturedAt', 'lastRefreshAttemptAt', 'lastVerifiedAt', 'invalidSince', 'invalidReason']
+        : ['lastRefreshAttemptAt', 'lastVerifiedAt', 'invalidSince', 'invalidReason'];
+      for (const f of FIELDS) {
+        if (copy[f] === undefined) delete a2[f];
+        else a2[f] = copy[f];
+      }
+      d.vault.save(v2);
+      outcome = 'saved';
+    }
+  } finally {
+    releaseRefreshLock();
+  }
+
+  base.via = `vault:${id} (${retry ? 'ניסיון רענון חוזר' : 'רענון'})`;
+  if (outcome === 'gone') return Object.assign(base, { state: 'unknown', stateReason: 'החשבון הוסר מהכספת בזמן הרענון' });
+  if (vr.state !== 'ok') {
+    const res = Object.assign(base, {
+      state: vr.state === 'invalid' ? 'invalid' : 'unreachable',
+      stateReason: vr.state === 'invalid' ? `הרענון נדחה (${vr.reason}): נדרש login` : `הרענון לא הצליח (${vr.reason})`,
+    });
+    if (outcome === 'theirs') res.stateReason += '; הכספת קיבלה כניסה חדשה בזמן הרענון והיא לא סומנה';
+    return res;
+  }
+  base.refreshedToken = !!vr.refreshed;
+  let tok = null;
+  try {
+    tok = JSON.parse(copy.credentials)[cfg.OAUTH_KEY].accessToken;
+  } catch (_) {
+    tok = null;
+  }
+  const r = await measureWithToken(tok, { key: acc.key, email: acc.email, via: base.via, holder: `vault:${id}`, now, d, expect });
+  const res = Object.assign(base, r);
+  if (outcome === 'theirs' && vr.refreshed) {
+    res.stateReason = res.stateReason ? `${res.stateReason}; הכספת קיבלה כניסה חדשה בזמן הרענון; נשמרה החדשה` : 'הכספת קיבלה כניסה חדשה בזמן הרענון; נשמרה החדשה';
+    res.savedRotation = false;
+  }
+  return res;
+}
+
+async function measureKeychainOauth(holder, acc, { now, d, via }) {
+  const base = { via, refreshedToken: false };
+  if (!holder) return Object.assign(base, { state: 'no_login', stateReason: 'אין כניסה ב-Keychain' });
+  if (holder.found === null) return Object.assign(base, { state: 'unknown', stateReason: `קריאת ה-Keychain נכשלה (${holder.def.id}: ${holder.error || 'לא ידוע'})` });
+  const o = holder.oauth || {};
+  if (!o.accessToken) return Object.assign(base, { state: 'no_login', stateReason: 'אין כניסה ב-Keychain' });
+  if (typeof o.expiresAt === 'number' && o.expiresAt <= now + ACCESS_SLACK_MS) {
+    return Object.assign(base, { state: 'expired', stateReason: `הטוקן של ${holder.def.id} פג; רק ה-CLI של הכניסה מרענן אותו` });
+  }
+  const key = isUuid(o.accountUuid) ? o.accountUuid : acc.key;
+  const r = await measureWithToken(o.accessToken, { key, email: acc.email, via, holder: holder.def.id, now, d, expect: { uuid: o.accountUuid || (isUuid(acc.key) ? acc.key : null), email: null } });
+  return Object.assign(base, r);
+}
+
+function feedLoginName(loginId) {
+  return loginId === 'shared' ? 'shared' : loginId.replace(/^env:/, '');
+}
+
+async function measureCofounder(names, { probe, d }) {
+  const args = names.slice();
+  if (probe) args.push('--probe');
+  const res = await d.cofounder.call('measure', args, { timeoutMs: probe ? 150000 : 15000 + 12000 * names.length });
+  const byName = new Map();
+  if (res && Array.isArray(res.results)) for (const r of res.results) if (r && r.login) byName.set(r.login, r);
+  return { res, byName };
+}
+
+function timeout(ms, value) {
+  return new Promise((resolve) => setTimeout(() => resolve(value), ms).unref());
+}
+
+/**
+ * Measure one account (by key, login id, label or email) or "all".
+ * -> {results: [MeasureResult]}
+ */
+async function measure(target, { allowRefresh = false, probe = false, retryDead = false, now = Date.now(), deps, only } = {}) {
+  let b;
+  try {
+    b = await build({ now, deps });
+  } catch (e) {
+    return { results: [], error: String((e && e.message) || e) };
+  }
+  const { data, internal, activeId, d } = b;
+  const t = String(target == null ? 'all' : target);
+  if (t === 'all') {
+    // One click, one login: refresh, probe and retry are never fanned out.
+    allowRefresh = false;
+    probe = false;
+    retryDead = false;
+  }
+  const targets = data.accounts.filter((a) => {
+    if (only && !only.includes(a.key)) return false;
+    if (t === 'all') return true;
+    if (a.key === t || (a.email && a.email.toLowerCase() === t.toLowerCase())) return true;
+    return a.logins.some((l) => l.id === t || l.label === t);
+  });
+
+  const results = [];
+  const cofJobs = []; // {acc, login}
+  const nativeJobs = [];
+  for (const acc of targets) {
+    const plan = internal.accounts.get(acc.key).plan;
+    if (plan.how === 'cofounder' || (plan.how === 'probe' && probe)) cofJobs.push({ acc, plan });
+    else nativeJobs.push({ acc, plan });
+  }
+
+  const started = Date.now();
+  const doNative = async ({ acc, plan }) => {
+    const t0 = Date.now();
+    const res = {
+      key: acc.key,
+      email: acc.email,
+      via: plan.login || 'none',
+      state: 'unknown',
+      stateReason: null,
+      before: acc.windows,
+      after: acc.windows,
+      identity: { email: null, accountUuid: null, matches: null },
+      refreshedToken: false,
+      probed: false,
+      tookMs: 0,
+    };
+    const store = loadStore(d, acc.key);
+    if (store && store.lastMeasure && store.lastMeasure.at && now - store.lastMeasure.at >= 0 && now - store.lastMeasure.at < usage.THROTTLE_MS) {
+      res.state = store.lastMeasure.state || 'ok';
+      res.stateReason = 'נמדד לפני פחות מ-20 שניות; מוצגת הקריאה הקודמת';
+      res.throttled = true;
+      res.via = store.lastMeasure.via || res.via;
+      return res;
+    }
+    let r;
+    const login = plan.login ? internal.logins.get(plan.login) : null;
+    if (plan.how === 'keychain') {
+      const kc = await keychainOauth(login.internal.service, d);
+      r = await measureKeychainOauth({ def: { id: login.rec.id }, found: kc.found, error: kc.error, oauth: kc.oauth || {} }, acc, { now, d, via: `${login.rec.id} (Keychain)` });
+    } else if (plan.how === 'vault' || plan.how === 'vault_refresh') {
+      r = await measureVault(login, acc, { allowRefresh, retryDead, now, d, activeId });
+    } else if (plan.how === 'probe') {
+      r = { via: plan.login, state: 'expired', stateReason: plan.note };
+    } else {
+      r = { via: 'none', state: 'unknown', stateReason: plan.note };
+    }
+    Object.assign(res, {
+      via: r.via || res.via,
+      state: r.state,
+      stateReason: r.stateReason || null,
+      refreshedToken: !!r.refreshedToken,
+      throttled: !!r.throttled,
+    });
+    if (r.identity) res.identity = r.identity;
+    res.tookMs = Date.now() - t0;
+    return res;
+  };
+
+  const nativeP = nativeJobs.map((j) =>
+    Promise.race([
+      doNative(j),
+      timeout(d.measureTimeoutMs + 2000, {
+        key: j.acc.key, email: j.acc.email, via: j.plan.login || 'none', state: 'unreachable', stateReason: 'המדידה חרגה מהזמן', before: j.acc.windows, after: j.acc.windows,
+        identity: { email: null, accountUuid: null, matches: null }, refreshedToken: false, probed: false, tookMs: d.measureTimeoutMs + 2000,
+      }),
+    ])
+  );
+
+  let cofP = Promise.resolve([]);
+  if (cofJobs.length) {
+    const names = [...new Set(cofJobs.map((j) => feedLoginName(j.plan.login)))];
+    cofP = measureCofounder(names, { probe, d }).then(({ res, byName }) =>
+      cofJobs.map(({ acc, plan }) => {
+        const name = feedLoginName(plan.login);
+        const r = byName.get(name);
+        const out = {
+          key: acc.key,
+          email: acc.email,
+          via: `cofounder:${name}`,
+          state: 'unknown',
+          stateReason: null,
+          before: acc.windows,
+          after: acc.windows,
+          identity: { email: null, accountUuid: null, matches: null },
+          refreshedToken: false,
+          probed: !!probe,
+          tookMs: Date.now() - started,
+        };
+        if (!r) {
+          out.state = 'unreachable';
+          out.stateReason = `COFOUNDER לא החזיר תוצאה (${(res && res.error) || 'אין'})`;
+          return out;
+        }
+        out.state = r.state === 'invalid_login' ? 'invalid' : r.state || 'unknown';
+        out.stateReason = r.state === 'ok' ? null : REASON[out.state] || (r.state === 'expired' ? 'הטוקן פג' : null);
+        out.identity = {
+          email: typeof r.label === 'string' && r.label.includes('@') ? r.label : null,
+          accountUuid: r.account || null,
+          matches: r.account && isUuid(acc.key) ? r.account === acc.key : null,
+        };
+        if (r.state === 'ok' && Array.isArray(r.windows)) {
+          const key = isUuid(r.account) ? r.account : acc.key;
+          const via = `cofounder:${name}`;
+          const at = r.measured_at || now;
+          storeReading(key, out.identity.email || acc.email, {
+            at,
+            state: 'ok',
+            via,
+            windows: r.windows.map((w) => ({ kind: w.kind, percent: w.percent, resetsAt: w.resets_at || null, at, via })),
+          });
+        }
+        return out;
+      })
+    );
+  }
+
+  const [nat, cof] = await Promise.all([Promise.all(nativeP), cofP]);
+  results.push(...nat, ...cof);
+
+  // after: re-collect once and attach each account's fresh windows
+  let afterData = null;
+  try {
+    afterData = (await build({ now: Date.now(), deps })).data;
+  } catch (_) {
+    afterData = null;
+  }
+  if (afterData) {
+    for (const r of results) {
+      const a = afterData.accounts.find((x) => x.key === r.key) || (r.identity.accountUuid && afterData.accounts.find((x) => x.key === r.identity.accountUuid));
+      if (a) r.after = a.windows;
+    }
+  }
+  return { results };
+}
+
+/**
+ * Measure every account that can be measured without a refresh or a probe
+ * and whose newest measured reading is older than 10 minutes.
+ */
+async function autoMeasure({ now = Date.now(), deps, only } = {}) {
+  const data = await collect({ now, deps });
+  const due = data.accounts.filter((a) => {
+    if (only && !only.includes(a.key)) return false;
+    if (!['cofounder', 'keychain', 'vault'].includes(a.measure.how)) return false;
+    const last = a.lastMeasure && a.lastMeasure.state === 'ok' ? a.lastMeasure.at : null;
+    const newestMeasured = Math.max(
+      last || 0,
+      ...a.windows.filter((w) => w.provenance === 'measured' && w.at).map((w) => w.at)
+    );
+    return !newestMeasured || now - newestMeasured > AUTO_STALE_MS;
+  });
+  if (!due.length) return { results: [] };
+  return measure('all', { allowRefresh: false, probe: false, now, deps, only: due.map((a) => a.key) });
+}
+
+module.exports = {
+  collect,
+  measure,
+  autoMeasure,
+  // exported for tests and the CLI
+  mergeWindows,
+  attributeSamples,
+  envService,
+  kindLabel,
+  planMeasure,
+  fmtLocal,
+  MEASURED_FRESH_MS,
+  SAMPLE_FRESH_MS,
+};

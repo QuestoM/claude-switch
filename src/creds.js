@@ -313,6 +313,15 @@ async function refreshBlob(blobString, { fetchImpl = fetch, now = Date.now() } =
     refreshToken: typeof json.refresh_token === 'string' ? json.refresh_token : oauth.refreshToken,
     expiresAt: now + (typeof json.expires_in === 'number' ? json.expires_in : 3600) * 1000,
   });
+  // The refresh token's own expiry: take the server's when it sends one. A
+  // rotated refresh token without that field has an unknown expiry, so the
+  // original login's instant must not be carried forward as if it were known
+  // (health.plan treats a missing expiry as "try the server").
+  if (typeof json.refresh_token_expires_in === 'number' && Number.isFinite(json.refresh_token_expires_in)) {
+    next.refreshTokenExpiresAt = now + json.refresh_token_expires_in * 1000;
+  } else if (typeof json.refresh_token === 'string' && json.refresh_token !== oauth.refreshToken) {
+    delete next.refreshTokenExpiresAt;
+  }
   if (typeof json.scope === 'string') next.scopes = json.scope.split(/\s+/).filter(Boolean);
   obj[cfg.OAUTH_KEY] = next;
   return { ok: true, blob: JSON.stringify(obj) };

@@ -165,8 +165,37 @@ function fmtWhen(ms) {
   return `~${mins}m (at ${hh}:${mm})`;
 }
 
+// --- Stable node path --------------------------------------------------------
+
+const STABLE_NODE_CANDIDATES = ['/opt/homebrew/bin/node', '/usr/local/bin/node', '/usr/bin/node'];
+
+/**
+ * A node path that survives a package-manager upgrade. process.execPath is the
+ * resolved binary (e.g. /opt/homebrew/Cellar/node/26.13.0_2/bin/node), and that
+ * directory disappears at the next `brew upgrade`. Returns the first stable
+ * candidate that exists and resolves to the same file as execPath, else execPath.
+ */
+function stableNodePath(execPath = process.execPath, { candidates = STABLE_NODE_CANDIDATES, realpath = fs.realpathSync } = {}) {
+  let target;
+  try {
+    target = realpath(execPath);
+  } catch (_) {
+    return execPath;
+  }
+  for (const c of candidates) {
+    try {
+      if (realpath(c) === target) return c;
+    } catch (_) {
+      /* missing candidate */
+    }
+  }
+  return execPath;
+}
+
 module.exports = {
   isWin,
+  stableNodePath,
+  STABLE_NODE_CANDIDATES,
   ensureDir,
   ensureSwitchHome,
   writeFileLocked,

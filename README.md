@@ -8,7 +8,7 @@ This is a continuity tool for people who legitimately hold multiple subscription
 
 ## How it detects the limit (the important part)
 
-Claude Code has no external usage API you can poll. But it **feeds structured rate-limit data to the `statusLine` command** on every render. The stdin JSON contains (verified in the binary):
+Claude Code has no documented usage API you can poll (the panel below measures with the internal endpoint its `/usage` screen uses). For switching, it relies on the fact that Claude Code **feeds structured rate-limit data to the `statusLine` command** on every render. The stdin JSON contains (verified in the binary):
 
 ```jsonc
 "rate_limits": {
@@ -152,6 +152,73 @@ render is well under a millisecond.
 modify it for personal use and for internal business operations, including as an
 internal tool for a company's employees; you may **not** redistribute or sell it
 or offer it to third parties.
+
+## The panel (a window, or `claude-switch ui`)
+
+A local panel that shows, with the origin and age of every number:
+
+- **Accounts**: every account this machine holds (vault accounts, the shared
+  login, and any separate `CLAUDE_CONFIG_DIR` environment under
+  `~/.claude-envs`), grouped by account, with each usage window (5-hour,
+  weekly, weekly per model such as Fable), its reset time, when each login
+  itself ends, and a button that takes a real measurement.
+- **Sessions**: every open Claude Code session: status, folder, login, model,
+  context, cost, CPU and memory over its whole process tree, and what holds it
+  (a team, background jobs, a usage limit). An idle pane can be closed from
+  here, one at a time, after a confirmation.
+- **Machine and disk**: AI-related processes by family, processes left behind
+  by closed panes (read-only), the disk held by AI tooling, and the project
+  folders with their git state.
+- **Free**: what can be freed, in three groups: leftovers (deleted), package
+  caches (deleted, re-downloaded on use), and regenerable folders and clean
+  idle worktrees (moved to the Trash). Mark, review, then apply; the result is
+  stated as space actually gained on the volume.
+
+```bash
+claude-switch app install      # builds /Applications/Claude Switch.app here with swiftc (ad-hoc signed, no updater)
+claude-switch ui               # opens the app when installed, else the browser
+claude-switch usage            # the accounts table in a terminal, measured
+claude-switch usage gmail-max --refresh   # also refresh an expired vault token to measure it
+```
+
+### Where the numbers come from
+
+The status line's `rate_limits` only describes the login a live session runs
+on, only after that session's first API response, and has no per-model weekly
+window; different sessions on one login show different values at the same
+moment. So the panel measures with the endpoint Claude Code's own `/usage`
+screen calls, `GET https://api.anthropic.com/api/oauth/usage`, using that
+login's OAuth access token. It costs no quota, works for an account no session
+is running on, and carries the model-scoped weekly windows. It is internal and
+rate limited: the panel calls it at most once per login per 20 seconds, on
+open (when the last reading is older than 10 minutes) and on a click.
+
+Every window shown is one of: **measured** (that endpoint, at a stated
+instant), **sample** (a live session's status line, under 10 minutes old), or
+**estimate** (anything carried forward, drawn hatched and labelled as such). A
+reading whose own reset time has passed is shown as unknown, never as a number.
+
+Token rules: a Keychain login is never refreshed by this code (the CLI that
+owns it does that); a vault account is refreshed only on an explicit request,
+through the same path `claude-switch check` uses, and never when its refresh
+token is also held by a live Keychain login. No token is logged, stored outside
+the vault, or put on a command line.
+
+### What freeing never does
+
+It never signals a process; never touches a protected path (set
+`protectedPaths` in `~/.claude-switch/config.json`); never removes transcripts,
+`history.jsonl`, a `.git` directory, tracked or non-ignored files, a worktree
+with changes, credentials or the vault; never follows a symlink; never acts on
+a path the server did not itself list; and refuses a cache whose tool is
+running and a folder in a project where something is alive. The full rules,
+each with a test, are in `src/ui/free.js` and `test/ui-machine.js`.
+
+The server binds to `127.0.0.1` on a random port, requires a per-start token
+on every API call, checks `Host` and `Origin`, and exits by itself after ten
+idle minutes. Optional integration: when `cofounderDir` in the config points
+at a COFOUNDER checkout, logins it already measures are read through its
+`ops.switch_panel` feed instead of being measured twice.
 
 ## Watch service (hands-free, no wrapper)
 

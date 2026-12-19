@@ -1,0 +1,2033 @@
+{
+ "fixtureNow": 1797710400000,
+ "note": "Demo snapshot for claude-switch ui --demo. Invented data; every timestamp is shifted so that fixtureNow is the moment of the request.",
+ "sections": {
+  "accounts": {
+   "collectedAt": 1797710396000,
+   "durationMs": 61,
+   "error": null,
+   "refreshing": false,
+   "data": {
+    "accounts": [
+     {
+      "key": "6f1c2a90-3b1e-4d6a-9a52-0c2f7d1e8b41",
+      "email": "account1@example.com",
+      "org": "Questo Media",
+      "plan": "Max 20x",
+      "logins": [
+       {
+        "id": "shared",
+        "kind": "shared",
+        "label": "charediblog",
+        "activeShared": false,
+        "state": "ok",
+        "stateReason": null,
+        "accessExpiresAt": 1797728400000,
+        "invalidSince": null,
+        "loginExpiresAt": 1799524800000,
+        "users": [],
+        "sessionCount": 3
+       },
+       {
+        "id": "env:quds2",
+        "kind": "env",
+        "label": "quds2",
+        "activeShared": false,
+        "state": "ok",
+        "stateReason": null,
+        "accessExpiresAt": 1797721200000,
+        "invalidSince": null,
+        "loginExpiresAt": 1799967600000,
+        "users": [
+         "דונה"
+        ],
+        "sessionCount": 3
+       },
+       {
+        "id": "vault:charediblog",
+        "kind": "vault",
+        "label": "charediblog",
+        "activeShared": true,
+        "state": "ok",
+        "stateReason": null,
+        "accessExpiresAt": 1797728400000,
+        "invalidSince": null,
+        "loginExpiresAt": 1799524800000,
+        "users": [],
+        "sessionCount": 0
+       }
+      ],
+      "windows": [
+       {
+        "kind": "five_hour",
+        "label": "5 שעות",
+        "percent": 42.5,
+        "resetsAt": 1797718440000,
+        "provenance": "sample",
+        "origin": "דגימה מסשן חי, wWD:p1",
+        "at": 1797710280000,
+        "expired": false
+       },
+       {
+        "kind": "weekly_all",
+        "label": "שבועי (הכל)",
+        "percent": 71,
+        "resetsAt": 1797973200000,
+        "provenance": "measured",
+        "origin": "שרת השימוש, דרך quds2",
+        "at": 1797710220000,
+        "expired": false
+       },
+       {
+        "kind": "weekly_scoped:fable",
+        "label": "שבועי Fable",
+        "percent": 94.3,
+        "resetsAt": 1797951600000,
+        "provenance": "measured",
+        "origin": "שרת השימוש, דרך quds2",
+        "at": 1797710220000,
+        "expired": false
+       }
+      ],
+      "measure": {
+       "possible": true,
+       "how": "cofounder",
+       "note": null
+      },
+      "lastMeasure": {
+       "at": 1797710220000,
+       "state": "ok",
+       "via": "cofounder:quds2"
+      }
+     },
+     {
+      "key": "b308d6e8-71c4-4f0e-8d2b-5a9e3c6f1a07",
+      "email": "account2@example.com",
+      "org": null,
+      "plan": "Max 5x",
+      "logins": [
+       {
+        "id": "vault:gmail-max",
+        "kind": "vault",
+        "label": "gmail-max",
+        "activeShared": false,
+        "state": "ok",
+        "stateReason": null,
+        "accessExpiresAt": 1797732000000,
+        "invalidSince": null,
+        "loginExpiresAt": 1798148520000,
+        "users": [],
+        "sessionCount": 1
+       },
+       {
+        "id": "vault:netanel",
+        "kind": "vault",
+        "label": "netanel",
+        "activeShared": false,
+        "state": "expired",
+        "stateReason": "הטוקן פג לפני 3 ימים; לכספת יש טוקן רענון",
+        "accessExpiresAt": 1797451200000,
+        "invalidSince": null,
+        "loginExpiresAt": 1799265600000,
+        "users": [],
+        "sessionCount": 0
+       }
+      ],
+      "windows": [
+       {
+        "kind": "five_hour",
+        "label": "5 שעות",
+        "percent": null,
+        "resetsAt": 1797708000000,
+        "provenance": "estimate",
+        "origin": "הערכה - דגימה בת 28 שעות, לא נמדד",
+        "at": 1797609600000,
+        "expired": true
+       },
+       {
+        "kind": "weekly_all",
+        "label": "שבועי (הכל)",
+        "percent": 35,
+        "resetsAt": 1798077600000,
+        "provenance": "estimate",
+        "origin": "הערכה - דגימה בת 28 שעות, לא נמדד",
+        "at": 1797609600000,
+        "expired": false
+       }
+      ],
+      "measure": {
+       "possible": true,
+       "how": "vault",
+       "note": null
+      },
+      "lastMeasure": {
+       "at": null,
+       "state": null,
+       "via": null
+      }
+     },
+     {
+      "key": "84284cfa-2d9b-4e31-b7a6-e1f05c9d3b28",
+      "email": "account3@example.com",
+      "org": null,
+      "plan": "Max 20x",
+      "logins": [
+       {
+        "id": "env:quds1",
+        "kind": "env",
+        "label": "quds1",
+        "activeShared": false,
+        "state": "expired",
+        "stateReason": "הטוקן פג לפני 9 שעות; ה-CLI שמחזיק בו לא רץ מאז",
+        "accessExpiresAt": 1797678000000,
+        "invalidSince": null,
+        "loginExpiresAt": 1799784000000,
+        "users": [],
+        "sessionCount": 0
+       },
+       {
+        "id": "env:netanel2",
+        "kind": "env",
+        "label": "netanel2",
+        "activeShared": false,
+        "state": "expired",
+        "stateReason": "הטוקן פג לפני 9 שעות",
+        "accessExpiresAt": 1797678000000,
+        "invalidSince": null,
+        "loginExpiresAt": 1799784000000,
+        "users": [],
+        "sessionCount": 1
+       }
+      ],
+      "windows": [
+       {
+        "kind": "five_hour",
+        "label": "5 שעות",
+        "percent": null,
+        "resetsAt": 1797699600000,
+        "provenance": "estimate",
+        "origin": "שרת השימוש, דרך quds1",
+        "at": 1797676800000,
+        "expired": true
+       },
+       {
+        "kind": "weekly_all",
+        "label": "שבועי (הכל)",
+        "percent": 55.4,
+        "resetsAt": 1797811200000,
+        "provenance": "estimate",
+        "origin": "שרת השימוש, דרך quds1",
+        "at": 1797676800000,
+        "expired": false
+       },
+       {
+        "kind": "weekly_scoped:fable",
+        "label": "שבועי Fable",
+        "percent": 100,
+        "resetsAt": 1797811200000,
+        "provenance": "estimate",
+        "origin": "שרת השימוש, דרך quds1",
+        "at": 1797676800000,
+        "expired": false
+       }
+      ],
+      "measure": {
+       "possible": false,
+       "how": "probe",
+       "note": "הטוקן פג. מדידה דורשת תור קצר של Haiku על החשבון הזה"
+      },
+      "lastMeasure": {
+       "at": 1797676800000,
+       "state": "ok",
+       "via": "cofounder:quds1"
+      }
+     },
+     {
+      "key": "c9e4a7b2-5f13-4a8d-9e60-3b7d2c1f8e95",
+      "email": "account4@example.com",
+      "org": null,
+      "plan": "Pro",
+      "logins": [
+       {
+        "id": "vault:office",
+        "kind": "vault",
+        "label": "office",
+        "activeShared": false,
+        "state": "invalid",
+        "stateReason": "הרענון נדחה (400 invalid_grant)",
+        "accessExpiresAt": 1796241600000,
+        "invalidSince": 1796241600000,
+        "loginExpiresAt": 1797519600000,
+        "users": [],
+        "sessionCount": 0
+       }
+      ],
+      "windows": [
+       {
+        "kind": "weekly_all",
+        "label": "שבועי (הכל)",
+        "percent": null,
+        "resetsAt": 1796846400000,
+        "provenance": "estimate",
+        "origin": "הערכה - דגימה בת 17 ימים, לא נמדד",
+        "at": 1796241600000,
+        "expired": true
+       }
+      ],
+      "measure": {
+       "possible": true,
+       "how": "vault_refresh",
+       "retryDead": true,
+       "note": "office מתה מאז 2.12. אפשר לנסות רענון אחד מול השרת (מדוד עם רענון, ניסיון חוזר)"
+      },
+      "lastMeasure": {
+       "at": 1796241600000,
+       "state": "invalid",
+       "via": "vault"
+      }
+     },
+     {
+      "key": "label:elishevap10",
+      "email": null,
+      "org": null,
+      "plan": null,
+      "logins": [
+       {
+        "id": "vault:elishevap10",
+        "kind": "vault",
+        "label": "elishevap10",
+        "activeShared": false,
+        "state": "no_login",
+        "stateReason": "אין בכספת פרטי כניסה לחשבון הזה",
+        "accessExpiresAt": null,
+        "invalidSince": null,
+        "loginExpiresAt": null,
+        "users": [],
+        "sessionCount": 0
+       }
+      ],
+      "windows": [],
+      "measure": {
+       "possible": false,
+       "how": "none",
+       "note": "אין כניסה: נדרש login"
+      },
+      "lastMeasure": {
+       "at": null,
+       "state": null,
+       "via": null
+      }
+     }
+    ],
+    "cofounder": {
+     "available": true,
+     "error": null
+    }
+   }
+  },
+  "sessions": {
+   "collectedAt": 1797710397000,
+   "durationMs": 412,
+   "error": null,
+   "refreshing": false,
+   "data": {
+    "herdr": {
+     "available": true,
+     "error": null
+    },
+    "sessions": [
+     {
+      "kind": "herdr",
+      "agent": "claude",
+      "status": "working",
+      "name": "donna",
+      "title": "סקירת השבוע ותכנון",
+      "cwd": "/Users/home/Code/COFOUNDER",
+      "project": "COFOUNDER",
+      "sessionId": "0b6e1f3a-90c2-4f7e-a1d8-6c3b2e9f4d10",
+      "pid": 41210,
+      "login": {
+       "id": "env:quds2",
+       "label": "quds2",
+       "provenance": "sensor"
+      },
+      "model": "claude-fable-5-2",
+      "context": {
+       "tokens": 395614,
+       "window": 1000000,
+       "percent": 39.6,
+       "provenance": "sensor",
+       "at": 1797710380000
+      },
+      "usd": 37,
+      "cpuPct": 148.2,
+      "rssBytes": 2040109466,
+      "procCount": 9,
+      "startedAt": 1797688080000,
+      "lastActivityAt": 1797710385000,
+      "holds": {
+       "team": 2,
+       "jobs": 0,
+       "limit": null,
+       "known": true
+      },
+      "protected": false,
+      "focused": false,
+      "self": false,
+      "close": {
+       "allowed": false,
+       "reasons": [
+        "עובד עכשיו",
+        "יש לו צוות של 2"
+       ],
+       "needsLimitConfirm": false
+      },
+      "id": "wWD:p1"
+     },
+     {
+      "kind": "herdr",
+      "agent": "claude",
+      "status": "idle",
+      "name": "claude-switch",
+      "title": "בניית הפאנל",
+      "cwd": "/Users/home/Code/personal/claude-switch",
+      "project": "claude-switch",
+      "sessionId": "5c2d7a1e-3f48-4b9c-8e21-7d0a6b5c3e92",
+      "pid": 52018,
+      "login": {
+       "id": "shared",
+       "label": "charediblog",
+       "provenance": "process_env"
+      },
+      "model": "claude-opus-5-5",
+      "context": {
+       "tokens": 182340,
+       "window": 1000000,
+       "percent": 18.2,
+       "provenance": "sensor",
+       "at": 1797710220000
+      },
+      "usd": 12.4,
+      "cpuPct": 6.1,
+      "rssBytes": 851443712,
+      "procCount": 5,
+      "startedAt": 1797700800000,
+      "lastActivityAt": 1797710160000,
+      "holds": {
+       "team": 0,
+       "jobs": 1,
+       "limit": null,
+       "known": true
+      },
+      "protected": false,
+      "focused": false,
+      "self": false,
+      "close": {
+       "allowed": false,
+       "reasons": [
+        "1 עבודות רקע רצות תחתיו"
+       ],
+       "needsLimitConfirm": false
+      },
+      "id": "wWD:p2"
+     },
+     {
+      "kind": "herdr",
+      "agent": "claude",
+      "status": "idle",
+      "name": "panel",
+      "title": "Claude Switch",
+      "cwd": "/Users/home/Code/personal/claude-switch",
+      "project": "claude-switch",
+      "sessionId": null,
+      "pid": 52990,
+      "login": {
+       "id": "shared",
+       "label": "charediblog",
+       "provenance": "default"
+      },
+      "model": "claude-fable-5-2",
+      "context": {
+       "tokens": 24100,
+       "window": 200000,
+       "percent": 12.1,
+       "provenance": "transcript",
+       "at": 1797709860000
+      },
+      "usd": 0.8,
+      "cpuPct": 0.4,
+      "rssBytes": 325058560,
+      "procCount": 2,
+      "startedAt": 1797708600000,
+      "lastActivityAt": 1797709860000,
+      "holds": {
+       "team": 0,
+       "jobs": 0,
+       "limit": null,
+       "known": true
+      },
+      "protected": false,
+      "focused": true,
+      "self": true,
+      "close": {
+       "allowed": false,
+       "reasons": [
+        "זו החלונית שממנה נפתח הפאנל"
+       ],
+       "needsLimitConfirm": false
+      },
+      "id": "wWD:p3"
+     },
+     {
+      "kind": "herdr",
+      "agent": "claude",
+      "status": "idle",
+      "name": "neocortex",
+      "title": "Another Claude session sent a message: teammate read-s5c-outside reported the branch state",
+      "cwd": "/Users/home/Code/questo/neocortex",
+      "project": "neocortex",
+      "sessionId": null,
+      "pid": 30177,
+      "login": {
+       "id": "shared",
+       "label": "charediblog",
+       "provenance": "sensor"
+      },
+      "model": "claude-fable-5-2",
+      "context": {
+       "tokens": 610200,
+       "window": 1000000,
+       "percent": 61,
+       "provenance": "sensor",
+       "at": 1797709680000
+      },
+      "usd": 58.9,
+      "cpuPct": 1.2,
+      "rssBytes": 1181116006,
+      "procCount": 4,
+      "startedAt": 1797613200000,
+      "lastActivityAt": 1797709680000,
+      "holds": {
+       "team": 0,
+       "jobs": 0,
+       "limit": null,
+       "known": true
+      },
+      "protected": true,
+      "focused": false,
+      "self": false,
+      "close": {
+       "allowed": false,
+       "reasons": [
+        "התיקייה בתוך neocortex (מוגן)"
+       ],
+       "needsLimitConfirm": false
+      },
+      "id": "wAB:p1"
+     },
+     {
+      "kind": "herdr",
+      "agent": "claude",
+      "status": "done",
+      "name": "site",
+      "title": "עדכון דף הבית",
+      "cwd": "/Users/home/Code/questo/site",
+      "project": "site",
+      "sessionId": null,
+      "pid": 33410,
+      "login": {
+       "id": "vault:gmail-max",
+       "label": "gmail-max",
+       "provenance": "sensor"
+      },
+      "model": "claude-sonnet-5",
+      "context": {
+       "tokens": 88400,
+       "window": 200000,
+       "percent": 44.2,
+       "provenance": "transcript",
+       "at": 1797602400000
+      },
+      "usd": 3.1,
+      "cpuPct": 0,
+      "rssBytes": 421527552,
+      "procCount": 3,
+      "startedAt": 1797692400000,
+      "lastActivityAt": 1797707280000,
+      "holds": {
+       "team": 0,
+       "jobs": 0,
+       "limit": null,
+       "known": true
+      },
+      "protected": false,
+      "focused": false,
+      "self": false,
+      "close": {
+       "allowed": true,
+       "reasons": [],
+       "needsLimitConfirm": false
+      },
+      "id": "wAB:p3"
+     },
+     {
+      "kind": "herdr",
+      "agent": "claude",
+      "status": "blocked",
+      "name": "leads",
+      "title": "מיזוג טבלת הלידים מכל שלושת המקורות לטבלה אחת עם ניקוי כפילויות",
+      "cwd": "/Users/home/Code/questo/leadspark",
+      "project": "leadspark",
+      "sessionId": null,
+      "pid": 36652,
+      "login": {
+       "id": "env:quds2",
+       "label": "quds2",
+       "provenance": "sensor"
+      },
+      "model": "claude-opus-5-5",
+      "context": {
+       "tokens": 140900,
+       "window": 1000000,
+       "percent": 14.1,
+       "provenance": "sensor",
+       "at": 1797710340000
+      },
+      "usd": 6.7,
+      "cpuPct": 0.8,
+      "rssBytes": 566231040,
+      "procCount": 3,
+      "startedAt": 1797706500000,
+      "lastActivityAt": 1797710340000,
+      "holds": {
+       "team": 0,
+       "jobs": 0,
+       "limit": null,
+       "known": true
+      },
+      "protected": false,
+      "focused": false,
+      "self": false,
+      "close": {
+       "allowed": false,
+       "reasons": [
+        "חסום על שאלת הרשאה"
+       ],
+       "needsLimitConfirm": false
+      },
+      "id": "wCD:p2"
+     },
+     {
+      "kind": "herdr",
+      "agent": "claude",
+      "status": "idle",
+      "name": "reports",
+      "title": "דוח חודשי",
+      "cwd": "/Users/home/Code/questo/reports",
+      "project": "reports",
+      "sessionId": null,
+      "pid": 38021,
+      "login": {
+       "id": "env:netanel2",
+       "label": "netanel2",
+       "provenance": "sensor"
+      },
+      "model": "claude-fable-5-2",
+      "context": {
+       "tokens": 702300,
+       "window": 1000000,
+       "percent": 70.2,
+       "provenance": "sensor",
+       "at": 1797708360000
+      },
+      "usd": 21.5,
+      "cpuPct": 0.2,
+      "rssBytes": 723517440,
+      "procCount": 3,
+      "startedAt": 1797681600000,
+      "lastActivityAt": 1797708360000,
+      "holds": {
+       "team": 0,
+       "jobs": 0,
+       "limit": "ממתין לאיפוס שבועי Fable, יום ב׳ 02:00",
+       "known": true
+      },
+      "protected": false,
+      "focused": false,
+      "self": false,
+      "close": {
+       "allowed": true,
+       "reasons": [],
+       "needsLimitConfirm": true
+      },
+      "id": "wCD:p4"
+     },
+     {
+      "kind": "herdr",
+      "agent": "codex",
+      "status": "working",
+      "name": "codex",
+      "title": "בדיקות API",
+      "cwd": "/Users/home/Code/questo/api",
+      "project": "api",
+      "sessionId": null,
+      "pid": 44103,
+      "login": {
+       "id": null,
+       "label": null,
+       "provenance": "unknown"
+      },
+      "model": "gpt-5.5-codex",
+      "context": null,
+      "usd": null,
+      "cpuPct": 22.4,
+      "rssBytes": 272629760,
+      "procCount": 2,
+      "startedAt": 1797707580000,
+      "lastActivityAt": 1797710395000,
+      "holds": {
+       "team": 0,
+       "jobs": 0,
+       "limit": null,
+       "known": true
+      },
+      "protected": false,
+      "focused": false,
+      "self": false,
+      "close": {
+       "allowed": false,
+       "reasons": [
+        "עובד עכשיו"
+       ],
+       "needsLimitConfirm": false
+      },
+      "id": "wEF:p1"
+     },
+     {
+      "kind": "herdr",
+      "agent": "claude",
+      "status": "unknown",
+      "name": null,
+      "title": "scratch",
+      "cwd": "/private/tmp/claude-501/s/77120",
+      "project": null,
+      "sessionId": null,
+      "pid": 45022,
+      "login": {
+       "id": "shared",
+       "label": "charediblog",
+       "provenance": "default"
+      },
+      "model": null,
+      "context": {
+       "tokens": 69000,
+       "window": 200000,
+       "percent": 34.5,
+       "provenance": "transcript",
+       "at": 1785441600000
+      },
+      "usd": null,
+      "cpuPct": 0,
+      "rssBytes": 125829120,
+      "procCount": 1,
+      "startedAt": 1797537600000,
+      "lastActivityAt": 1797537600000,
+      "holds": {
+       "team": 0,
+       "jobs": 0,
+       "limit": null,
+       "known": false
+      },
+      "protected": false,
+      "focused": false,
+      "self": false,
+      "close": {
+       "allowed": false,
+       "reasons": [
+        "רשימת התהליכים לא נקראה"
+       ],
+       "needsLimitConfirm": false
+      },
+      "id": "wEF:p2"
+     },
+     {
+      "kind": "headless",
+      "agent": "claude",
+      "status": "working",
+      "name": "claude -p",
+      "title": "ops.reset_watch probe",
+      "cwd": "/Users/home/Code/COFOUNDER",
+      "project": "COFOUNDER",
+      "sessionId": null,
+      "pid": 48122,
+      "login": {
+       "id": "env:quds2",
+       "label": "quds2",
+       "provenance": "process_env"
+      },
+      "model": "claude-haiku-5",
+      "context": null,
+      "usd": null,
+      "cpuPct": 31.5,
+      "rssBytes": 230686720,
+      "procCount": 2,
+      "startedAt": 1797710360000,
+      "lastActivityAt": 1797710397000,
+      "holds": {
+       "team": 0,
+       "jobs": 0,
+       "limit": null,
+       "known": true
+      },
+      "protected": false,
+      "focused": false,
+      "self": false,
+      "close": {
+       "allowed": false,
+       "reasons": [
+        "מחוץ ל-herdr"
+       ],
+       "needsLimitConfirm": false
+      },
+      "id": "pid:48122"
+     },
+     {
+      "kind": "desktop",
+      "agent": "claude",
+      "status": "unknown",
+      "name": "Claude",
+      "title": "אפליקציית Claude",
+      "cwd": null,
+      "project": null,
+      "sessionId": null,
+      "pid": 3311,
+      "login": {
+       "id": null,
+       "label": null,
+       "provenance": "unknown"
+      },
+      "model": null,
+      "context": null,
+      "usd": null,
+      "cpuPct": 3.8,
+      "rssBytes": 1503238554,
+      "procCount": 7,
+      "startedAt": 1797451200000,
+      "lastActivityAt": null,
+      "holds": {
+       "team": 0,
+       "jobs": 0,
+       "limit": null,
+       "known": true
+      },
+      "protected": false,
+      "focused": false,
+      "self": false,
+      "close": {
+       "allowed": false,
+       "reasons": [
+        "מחוץ ל-herdr"
+       ],
+       "needsLimitConfirm": false
+      },
+      "id": "pid:3311"
+     }
+    ],
+    "totals": {
+     "cpuPct": 214.6,
+     "rssBytes": 8241387930,
+     "count": 11
+    }
+   }
+  },
+  "machine": {
+   "collectedAt": 1797710397000,
+   "durationMs": 188,
+   "error": null,
+   "refreshing": false,
+   "data": {
+    "host": {
+     "cores": 18,
+     "load": [
+      17.2,
+      14.8,
+      12.1
+     ],
+     "memTotalBytes": 68719476736,
+     "memUsedBytes": 49714246451,
+     "memPressure": "warn",
+     "disk": {
+      "path": "/System/Volumes/Data",
+      "totalBytes": 994700000000,
+      "freeBytes": 212400000000
+     }
+    },
+    "families": [
+     {
+      "id": "claude_code",
+      "label": "סשנים של Claude Code",
+      "count": 31,
+      "cpuPct": 207.4,
+      "rssBytes": 7838315315,
+      "top": [
+       {
+        "pid": 41210,
+        "cpuPct": 121,
+        "rssBytes": 1288490189,
+        "elapsedMs": 21600000,
+        "cmd": "claude --resume 0b6e1f3a",
+        "cwd": "/Users/home/Code/COFOUNDER"
+       },
+       {
+        "pid": 48122,
+        "cpuPct": 31.5,
+        "rssBytes": 230686720,
+        "elapsedMs": 40000,
+        "cmd": "claude -p --model haiku",
+        "cwd": "/Users/home/Code/COFOUNDER"
+       },
+       {
+        "pid": 52018,
+        "cpuPct": 5.2,
+        "rssBytes": 671088640,
+        "elapsedMs": 7200000,
+        "cmd": "claude",
+        "cwd": "/Users/home/Code/personal/claude-switch"
+       }
+      ]
+     },
+     {
+      "id": "mcp",
+      "label": "שרתי MCP",
+      "count": 24,
+      "cpuPct": 9.6,
+      "rssBytes": 2362232013,
+      "top": [
+       {
+        "pid": 41288,
+        "cpuPct": 4.1,
+        "rssBytes": 398458880,
+        "elapsedMs": 21600000,
+        "cmd": "node /opt/homebrew/lib/node_modules/@playwright/mcp/cli.js",
+        "cwd": "/Users/home/Code/COFOUNDER"
+       },
+       {
+        "pid": 52102,
+        "cpuPct": 2.2,
+        "rssBytes": 167772160,
+        "elapsedMs": 7200000,
+        "cmd": "uvx mcp-server-fetch",
+        "cwd": "/Users/home/Code/personal/claude-switch"
+       }
+      ]
+     },
+     {
+      "id": "herdr",
+      "label": "herdr",
+      "count": 1,
+      "cpuPct": 3.1,
+      "rssBytes": 192937984,
+      "top": [
+       {
+        "pid": 901,
+        "cpuPct": 3.1,
+        "rssBytes": 192937984,
+        "elapsedMs": 259200000,
+        "cmd": "herdr",
+        "cwd": "/Users/home"
+       }
+      ]
+     },
+     {
+      "id": "codex",
+      "label": "Codex",
+      "count": 2,
+      "cpuPct": 22.4,
+      "rssBytes": 272629760,
+      "top": [
+       {
+        "pid": 44103,
+        "cpuPct": 22,
+        "rssBytes": 251658240,
+        "elapsedMs": 2820000,
+        "cmd": "codex exec",
+        "cwd": "/Users/home/Code/questo/api"
+       }
+      ]
+     },
+     {
+      "id": "grok",
+      "label": "Grok",
+      "count": 1,
+      "cpuPct": 0.3,
+      "rssBytes": 99614720,
+      "top": [
+       {
+        "pid": 46610,
+        "cpuPct": 0.3,
+        "rssBytes": 99614720,
+        "elapsedMs": 86400000,
+        "cmd": "grok",
+        "cwd": "/Users/home/Code"
+       }
+      ]
+     },
+     {
+      "id": "ollama",
+      "label": "Ollama",
+      "count": 2,
+      "cpuPct": 0.6,
+      "rssBytes": 5798205850,
+      "top": [
+       {
+        "pid": 1220,
+        "cpuPct": 0.5,
+        "rssBytes": 5690831667,
+        "elapsedMs": 259200000,
+        "cmd": "ollama runner --model qwen3",
+        "cwd": "/"
+       }
+      ]
+     },
+     {
+      "id": "whisper",
+      "label": "Whisper",
+      "count": 0,
+      "cpuPct": 0,
+      "rssBytes": 0,
+      "top": []
+     },
+     {
+      "id": "cofounder",
+      "label": "שירותי COFOUNDER",
+      "count": 4,
+      "cpuPct": 1.8,
+      "rssBytes": 429916160,
+      "top": [
+       {
+        "pid": 1502,
+        "cpuPct": 1.1,
+        "rssBytes": 220200960,
+        "elapsedMs": 259200000,
+        "cmd": "python3 -m ops.pane_events daemon",
+        "cwd": "/Users/home/Code/COFOUNDER"
+       }
+      ]
+     },
+     {
+      "id": "claude_desktop",
+      "label": "אפליקציית Claude",
+      "count": 7,
+      "cpuPct": 3.8,
+      "rssBytes": 1503238554,
+      "top": [
+       {
+        "pid": 3311,
+        "cpuPct": 2,
+        "rssBytes": 650117120,
+        "elapsedMs": 259200000,
+        "cmd": "/Applications/Claude.app/Contents/MacOS/Claude",
+        "cwd": "/"
+       }
+      ]
+     }
+    ],
+    "orphanGroups": [
+     {
+      "paneId": "wXY:p5",
+      "count": 51,
+      "cpuPct": 412.6,
+      "rssBytes": 22978075034,
+      "protected": true,
+      "cwds": [
+       "/Users/home/ncx-mac/height/run",
+       "/Users/home/Code/questo/neocortex",
+       "/Users/home/ncx-mac/src/gate1-play"
+      ],
+      "top": [
+       {
+        "pid": 80211,
+        "cpuPct": 96,
+        "rssBytes": 3328599654,
+        "cmd": "python3 train.py --resume --arm hOr",
+        "cwd": "/Users/home/ncx-mac/height/run",
+        "startedAt": 1797692400000
+       },
+       {
+        "pid": 80240,
+        "cpuPct": 88.2,
+        "rssBytes": 3113851290,
+        "cmd": "python3 -m gate1.worker --shard 3",
+        "cwd": "/Users/home/ncx-mac/src/gate1-play",
+        "startedAt": 1797692340000
+       },
+       {
+        "pid": 80244,
+        "cpuPct": 86.9,
+        "rssBytes": 3006477107,
+        "cmd": "python3 -m gate1.worker --shard 4",
+        "cwd": "/Users/home/ncx-mac/src/gate1-play",
+        "startedAt": 1797692280000
+       }
+      ]
+     },
+     {
+      "paneId": "wS6:p1",
+      "count": 3,
+      "cpuPct": 14.1,
+      "rssBytes": 2040109466,
+      "protected": false,
+      "cwds": [
+       "/private/tmp/claude-501/s/607555745205/scratchpad"
+      ],
+      "top": [
+       {
+        "pid": 81589,
+        "cpuPct": 13.2,
+        "rssBytes": 1825361101,
+        "cmd": "/Users/home/Library/Android/sdk/emulator/qemu/darwin-aarch64/qemu-system-aarch64-headless -avd donna -no-window",
+        "cwd": "/private/tmp/claude-501/s/607555745205/scratchpad",
+        "startedAt": 1797537600000
+       },
+       {
+        "pid": 81602,
+        "cpuPct": 0.6,
+        "rssBytes": 146800640,
+        "cmd": "adb -L tcp:5037 fork-server server",
+        "cwd": "/private/tmp/claude-501/s/607555745205/scratchpad",
+        "startedAt": 1797534000000
+       }
+      ]
+     },
+     {
+      "paneId": "wXY:p2",
+      "count": 2,
+      "cpuPct": 0.1,
+      "rssBytes": 125829120,
+      "protected": false,
+      "cwds": [
+       "/Users/home/Code/questo/site"
+      ],
+      "top": [
+       {
+        "pid": 77120,
+        "cpuPct": 0.1,
+        "rssBytes": 92274688,
+        "cmd": "node /Users/home/.npm/_npx/9a1f/node_modules/.bin/mcp-server-github",
+        "cwd": "/Users/home/Code/questo/site",
+        "startedAt": 1797537600000
+       },
+       {
+        "pid": 77131,
+        "cpuPct": 0,
+        "rssBytes": 33554432,
+        "cmd": "node /Users/home/.npm/_npx/4c2e/node_modules/.bin/mcp-server-fetch",
+        "cwd": "/Users/home/Code/questo/site",
+        "startedAt": 1797534000000
+       }
+      ]
+     }
+    ]
+   }
+  },
+  "disk": {
+   "collectedAt": 1797702600000,
+   "durationMs": 950,
+   "error": null,
+   "refreshing": false,
+   "data": {
+    "scanning": true,
+    "locations": [
+     {
+      "measuredAt": 1797702600000,
+      "freeId": "e703c0c666ac1366",
+      "id": "rate-tmp",
+      "label": "קבצי .tmp של ממסר הסטטוס",
+      "path": "/Users/home/.claude-switch/rate",
+      "bytes": 14889779,
+      "what": "4,170 קבצים זמניים שנשארו מכתיבות שנקטעו",
+      "tier": "leftover"
+     },
+     {
+      "measuredAt": 1797702600000,
+      "freeId": "468445c4371b462a",
+      "id": "service-log",
+      "label": "service.log",
+      "path": "/Users/home/.claude-switch/service.log",
+      "bytes": 136734310,
+      "what": "יומן השירות; לא נכתב מאז 16.12",
+      "tier": "leftover"
+     },
+     {
+      "measuredAt": 1797702600000,
+      "freeId": "b99aa851324fe77e",
+      "id": "npm",
+      "label": "מטמון npm",
+      "path": "/Users/home/.npm/_cacache",
+      "bytes": 3672197038,
+      "what": "חבילות שהורדו; npm מוריד שוב לפי הצורך",
+      "tier": "cache"
+     },
+     {
+      "measuredAt": 1797702600000,
+      "freeId": "71adfc022c8859bf",
+      "id": "uv",
+      "label": "מטמון uv",
+      "path": "/Users/home/.cache/uv",
+      "bytes": 2340757176,
+      "what": "חבילות Python של uv",
+      "tier": "cache"
+     },
+     {
+      "measuredAt": 1797702600000,
+      "freeId": "153a0c28c3092b48",
+      "id": "playwright",
+      "label": "דפדפני Playwright",
+      "path": "/Users/home/Library/Caches/ms-playwright",
+      "bytes": 1202590843,
+      "what": "דפדפנים שהורדו לבדיקות",
+      "tier": "cache"
+     },
+     {
+      "measuredAt": 1797702600000,
+      "freeId": "15386ef77104ddbe",
+      "id": "claude-cli-cache",
+      "label": "מטמון claude-cli",
+      "path": "/Users/home/Library/Caches/claude-cli-nodejs",
+      "bytes": 509607936,
+      "what": "יומני MCP ומטמון של ה-CLI",
+      "tier": "cache"
+     },
+     {
+      "measuredAt": 1797702600000,
+      "freeId": "48d7b3b2c6464d2a",
+      "id": "hf",
+      "label": "מודלים של Hugging Face",
+      "path": "/Users/home/.cache/huggingface",
+      "bytes": 19971597926,
+      "what": "משקלי מודלים שהורדו",
+      "tier": "review"
+     },
+     {
+      "measuredAt": 1797702600000,
+      "freeId": null,
+      "id": "scratch",
+      "label": "תיקיות scratch",
+      "path": "/private/tmp/claude-501",
+      "bytes": 4370129224,
+      "what": "קבצים זמניים של סשנים; 23 תיקיות של סשנים שאינם חיים",
+      "tier": "review"
+     },
+     {
+      "measuredAt": 1797702600000,
+      "freeId": null,
+      "id": "ollama-models",
+      "label": "מודלים של Ollama",
+      "path": "/Users/home/.ollama/models",
+      "bytes": 10522669875,
+      "what": "מודלים מקומיים; בשימוש",
+      "tier": "review"
+     },
+     {
+      "measuredAt": 1797702600000,
+      "freeId": null,
+      "id": "transcripts",
+      "label": "תמלילי Claude Code",
+      "path": "/Users/home/.claude/projects",
+      "bytes": 7344394076,
+      "what": "העותק היחיד של השיחות",
+      "tier": "work"
+     },
+     {
+      "measuredAt": 1797702600000,
+      "freeId": null,
+      "id": "env-transcripts",
+      "label": "תמלילי סביבות",
+      "path": "/Users/home/.claude-envs",
+      "bytes": 2480343613,
+      "what": "תמלילים והגדרות של quds1, quds2, netanel2",
+      "tier": "work"
+     },
+     {
+      "measuredAt": 1797702600000,
+      "freeId": null,
+      "id": "codex-sessions",
+      "label": "סשנים של Codex",
+      "path": "/Users/home/.codex/sessions",
+      "bytes": 1320702444,
+      "what": "העותק היחיד של שיחות Codex",
+      "tier": "work"
+     },
+     {
+      "measuredAt": null,
+      "freeId": null,
+      "id": "neocortex",
+      "label": "neocortex",
+      "path": "/Users/home/Code/questo/neocortex",
+      "bytes": null,
+      "what": "מוגן - לא נסרק",
+      "tier": "protected"
+     }
+    ],
+    "projects": [
+     {
+      "path": "/Users/home/Code/COFOUNDER",
+      "name": "COFOUNDER",
+      "bytes": 4187593114,
+      "measuredAt": 1797703200000,
+      "lastChangeAt": 1797710160000,
+      "git": {
+       "branch": "main",
+       "dirty": 3,
+       "unpushed": 1,
+       "hasRemote": true
+      },
+      "sessionIds": [
+       "wWD:p1",
+       "pid:48122"
+      ],
+      "reclaimable": [
+       {
+        "freeId": "6adb429aac6fa943",
+        "path": "/Users/home/Code/COFOUNDER/.venv",
+        "bytes": 1288490189,
+        "kind": ".venv"
+       }
+      ],
+      "protected": false
+     },
+     {
+      "path": "/Users/home/Code/questo/site",
+      "name": "site",
+      "bytes": 1406601789,
+      "measuredAt": 1797703200000,
+      "lastChangeAt": 1797707280000,
+      "git": {
+       "branch": "redesign",
+       "dirty": 0,
+       "unpushed": 4,
+       "hasRemote": true
+      },
+      "sessionIds": [
+       "wAB:p3"
+      ],
+      "reclaimable": [
+       {
+        "freeId": "8fe75b55ca852292",
+        "path": "/Users/home/Code/questo/site/node_modules",
+        "bytes": 673185792,
+        "kind": "node_modules"
+       },
+       {
+        "freeId": "ffdc5384206210c6",
+        "path": "/Users/home/Code/questo/site/.next",
+        "bytes": 221249536,
+        "kind": ".next"
+       }
+      ],
+      "protected": false
+     },
+     {
+      "path": "/Users/home/Code/questo/leadspark",
+      "name": "leadspark",
+      "bytes": 922746880,
+      "measuredAt": 1797703200000,
+      "lastChangeAt": 1797710340000,
+      "git": {
+       "branch": "feat/merge-leads",
+       "dirty": 7,
+       "unpushed": 0,
+       "hasRemote": true
+      },
+      "sessionIds": [
+       "wCD:p2"
+      ],
+      "reclaimable": [
+       {
+        "freeId": "41ff526ac5e2fc1b",
+        "path": "/Users/home/Code/questo/leadspark/node_modules",
+        "bytes": 536870912,
+        "kind": "node_modules"
+       }
+      ],
+      "protected": false
+     },
+     {
+      "path": "/Users/home/Code/personal/claude-switch",
+      "name": "claude-switch",
+      "bytes": 6396314,
+      "measuredAt": 1797703200000,
+      "lastChangeAt": 1797710280000,
+      "git": {
+       "branch": "main",
+       "dirty": 1,
+       "unpushed": 0,
+       "hasRemote": true
+      },
+      "sessionIds": [
+       "wWD:p2",
+       "wWD:p3"
+      ],
+      "reclaimable": [],
+      "protected": false
+     },
+     {
+      "path": "/Users/home/Code/questo/reports",
+      "name": "reports",
+      "bytes": 230686720,
+      "measuredAt": 1797703200000,
+      "lastChangeAt": 1797708360000,
+      "git": {
+       "branch": "main",
+       "dirty": 0,
+       "unpushed": 0,
+       "hasRemote": false
+      },
+      "sessionIds": [
+       "wCD:p4"
+      ],
+      "reclaimable": [],
+      "protected": false
+     },
+     {
+      "path": "/Users/home/Code/old/android-app",
+      "name": "android-app",
+      "bytes": 2899102925,
+      "measuredAt": 1797703200000,
+      "lastChangeAt": 1779480000000,
+      "git": null,
+      "sessionIds": [],
+      "reclaimable": [
+       {
+        "freeId": "6896a4654d78c0c3",
+        "path": "/Users/home/Code/old/android-app/build",
+        "bytes": 1503238554,
+        "kind": "build"
+       },
+       {
+        "freeId": "e051ac33fb773c0a",
+        "path": "/Users/home/Code/old/android-app/.gradle",
+        "bytes": 408944640,
+        "kind": ".gradle"
+       }
+      ],
+      "protected": false
+     },
+     {
+      "path": "/Users/home/Code/questo/neocortex",
+      "name": "neocortex",
+      "bytes": null,
+      "measuredAt": null,
+      "lastChangeAt": null,
+      "git": null,
+      "sessionIds": [
+       "wAB:p1"
+      ],
+      "reclaimable": [],
+      "protected": true
+     }
+    ],
+    "worktrees": [
+     {
+      "path": "/Users/home/Code/COFOUNDER/.worktrees/agent-7",
+      "repo": "/Users/home/Code/COFOUNDER",
+      "branch": "agent-7/statusline",
+      "bytes": 429916160,
+      "measuredAt": 1797703200000,
+      "clean": true,
+      "freeId": "de0c6ff60dc98555",
+      "protected": false
+     },
+     {
+      "path": "/Users/home/Code/COFOUNDER/.worktrees/agent-9",
+      "repo": "/Users/home/Code/COFOUNDER",
+      "branch": "agent-9/feed",
+      "bytes": 406847488,
+      "measuredAt": 1797703200000,
+      "clean": true,
+      "freeId": "2bb6e57ce9d4795c",
+      "protected": false
+     },
+     {
+      "path": "/Users/home/Code/COFOUNDER/.worktrees/agent-12",
+      "repo": "/Users/home/Code/COFOUNDER",
+      "branch": "agent-12/reset-watch",
+      "bytes": 369098752,
+      "measuredAt": 1797703200000,
+      "clean": true,
+      "freeId": "b6246c1df989cb92",
+      "protected": false
+     },
+     {
+      "path": "/Users/home/Code/COFOUNDER/.worktrees/agent-15",
+      "repo": "/Users/home/Code/COFOUNDER",
+      "branch": "agent-15/pane-events",
+      "bytes": null,
+      "measuredAt": null,
+      "clean": true,
+      "freeId": "1e38fd01aa16788c",
+      "protected": false
+     },
+     {
+      "path": "/Users/home/Code/questo/site/.worktrees/redesign-a",
+      "repo": "/Users/home/Code/questo/site",
+      "branch": "redesign-a",
+      "bytes": 100663296,
+      "measuredAt": 1797703200000,
+      "clean": true,
+      "freeId": "1f7a8cd35e38e657",
+      "protected": false
+     },
+     {
+      "path": "/Users/home/Code/questo/site/.worktrees/redesign-b",
+      "repo": "/Users/home/Code/questo/site",
+      "branch": "redesign-b",
+      "bytes": 95420416,
+      "measuredAt": 1797703200000,
+      "clean": true,
+      "freeId": "448ea3655d59b270",
+      "protected": false
+     },
+     {
+      "path": "/Users/home/Code/questo/site/.worktrees/hotfix-forms",
+      "repo": "/Users/home/Code/questo/site",
+      "branch": "hotfix/forms",
+      "bytes": 92274688,
+      "measuredAt": 1797703200000,
+      "clean": true,
+      "freeId": "f99ec5e3eda2f3ea",
+      "protected": false
+     },
+     {
+      "path": "/Users/home/Code/COFOUNDER/.worktrees/agent-3",
+      "repo": "/Users/home/Code/COFOUNDER",
+      "branch": "agent-3/vault",
+      "bytes": 421527552,
+      "measuredAt": 1797703200000,
+      "clean": false,
+      "freeId": null,
+      "protected": false
+     }
+    ]
+   }
+  },
+  "free": {
+   "collectedAt": 1797710397000,
+   "durationMs": 22,
+   "error": null,
+   "refreshing": false,
+   "data": {
+    "items": [
+     {
+      "count": 4170,
+      "preselected": true,
+      "detail": "ישנים מ-10 דקות",
+      "parent": null,
+      "verb": "delete",
+      "group": "leftover",
+      "kind": "leftover_tmp",
+      "label": "קבצי .tmp של ממסר הסטטוס",
+      "path": "/Users/home/.claude-switch/rate/.tmp",
+      "bytes": 14889779,
+      "why": "נוצרו מכתיבות שנקטעו באמצע; שום דבר לא קורא אותם",
+      "consequence": "אין. הממסר כותב קבצים חדשים כרגיל",
+      "id": "e703c0c666ac1366"
+     },
+     {
+      "count": null,
+      "preselected": true,
+      "detail": "מקוצר ל-5 MB האחרונים",
+      "parent": null,
+      "verb": "truncate",
+      "group": "leftover",
+      "kind": "log",
+      "label": "service.log",
+      "path": "/Users/home/.claude-switch/service.log",
+      "bytes": 131491430,
+      "why": "יומן גדול מ-20 MB; נשמרים רק 5 MB אחרונים",
+      "consequence": "שורות יומן ישנות מ-16.12 נמחקות",
+      "id": "468445c4371b462a"
+     },
+     {
+      "count": null,
+      "preselected": true,
+      "detail": "של pid 18822 שכבר לא רץ",
+      "parent": null,
+      "verb": "delete",
+      "group": "leftover",
+      "kind": "lock",
+      "label": "watch.lock ישן",
+      "path": "/Users/home/.claude-switch/watch.lock",
+      "bytes": 64,
+      "why": "נעילה של תהליך מת",
+      "consequence": "אין",
+      "id": "ece6ecd8e9bb0bdc"
+     },
+     {
+      "count": null,
+      "preselected": false,
+      "detail": "",
+      "parent": null,
+      "verb": "delete",
+      "group": "cache",
+      "kind": "package_cache",
+      "label": "מטמון npm",
+      "path": "/Users/home/.npm/_cacache",
+      "bytes": 3672197038,
+      "why": "מטמון הורדות בלבד",
+      "consequence": "npm יוריד שוב חבילות בהתקנה הבאה",
+      "id": "b99aa851324fe77e"
+     },
+     {
+      "count": null,
+      "preselected": false,
+      "detail": "",
+      "parent": null,
+      "verb": "delete",
+      "group": "cache",
+      "kind": "package_cache",
+      "label": "מטמון uv",
+      "path": "/Users/home/.cache/uv",
+      "bytes": 2340757176,
+      "why": "מטמון הורדות בלבד",
+      "consequence": "uv יוריד שוב חבילות בהתקנה הבאה",
+      "id": "71adfc022c8859bf"
+     },
+     {
+      "count": null,
+      "preselected": false,
+      "detail": "",
+      "parent": null,
+      "verb": "delete",
+      "group": "cache",
+      "kind": "package_cache",
+      "label": "דפדפני Playwright",
+      "path": "/Users/home/Library/Caches/ms-playwright",
+      "bytes": 1202590843,
+      "why": "דפדפנים שהורדו לבדיקות",
+      "consequence": "Playwright יוריד אותם שוב בהרצה הבאה (כ-400 MB)",
+      "id": "153a0c28c3092b48"
+     },
+     {
+      "count": null,
+      "preselected": false,
+      "detail": "",
+      "parent": null,
+      "verb": "delete",
+      "group": "cache",
+      "kind": "package_cache",
+      "label": "מטמון pip",
+      "path": "/Users/home/Library/Caches/pip",
+      "bytes": null,
+      "why": "מטמון הורדות בלבד",
+      "consequence": "pip יוריד שוב חבילות בהתקנה הבאה",
+      "id": "9d2e68990cda6442"
+     },
+     {
+      "count": null,
+      "preselected": false,
+      "detail": "",
+      "parent": null,
+      "verb": "trash",
+      "group": "review",
+      "kind": "model_cache",
+      "label": "מודלים של Hugging Face",
+      "path": "/Users/home/.cache/huggingface",
+      "bytes": 19971597926,
+      "why": "ניתן להורדה מחדש",
+      "consequence": "מודל שתריץ שוב יורד מחדש; עד ריקון הפח הכל ניתן לשחזור",
+      "id": "48d7b3b2c6464d2a"
+     },
+     {
+      "count": null,
+      "preselected": false,
+      "detail": "s/66102",
+      "parent": null,
+      "verb": "trash",
+      "group": "review",
+      "kind": "scratch",
+      "label": "scratch של סשן שנסגר",
+      "path": "/private/tmp/claude-501/s/66102",
+      "bytes": 2040109466,
+      "why": "שייכת לסשן שאינו חי",
+      "consequence": "קבצי עבודה זמניים של אותו סשן",
+      "id": "643f0fabaf965de7"
+     },
+     {
+      "count": null,
+      "preselected": false,
+      "detail": "s/58210",
+      "parent": null,
+      "verb": "trash",
+      "group": "review",
+      "kind": "scratch",
+      "label": "scratch של סשן שנסגר",
+      "path": "/private/tmp/claude-501/s/58210",
+      "bytes": 671088640,
+      "why": "שייכת לסשן שאינו חי",
+      "consequence": "קבצי עבודה זמניים של אותו סשן",
+      "id": "515a7ea123378bd2"
+     },
+     {
+      "count": null,
+      "preselected": false,
+      "detail": "בתוך site",
+      "parent": "/Users/home/Code/questo/site",
+      "verb": "trash",
+      "group": "review",
+      "kind": "ignored_dir",
+      "label": "node_modules",
+      "path": "/Users/home/Code/questo/site/node_modules",
+      "bytes": 673185792,
+      "why": "git מדווח עליה כמתעלמת; נבנית מחדש",
+      "consequence": "הבנייה או ההתקנה הבאה יוצרות אותה שוב; עד ריקון הפח ניתן לשחזר",
+      "id": "8fe75b55ca852292"
+     },
+     {
+      "count": null,
+      "preselected": false,
+      "detail": "בתוך site",
+      "parent": "/Users/home/Code/questo/site",
+      "verb": "trash",
+      "group": "review",
+      "kind": "ignored_dir",
+      "label": ".next",
+      "path": "/Users/home/Code/questo/site/.next",
+      "bytes": 221249536,
+      "why": "תוצר בנייה ש-git מתעלם ממנו",
+      "consequence": "הבנייה או ההתקנה הבאה יוצרות אותה שוב; עד ריקון הפח ניתן לשחזר",
+      "id": "ffdc5384206210c6"
+     },
+     {
+      "count": null,
+      "preselected": false,
+      "detail": "בתוך leadspark",
+      "parent": "/Users/home/Code/questo/leadspark",
+      "verb": "trash",
+      "group": "review",
+      "kind": "ignored_dir",
+      "label": "node_modules",
+      "path": "/Users/home/Code/questo/leadspark/node_modules",
+      "bytes": 536870912,
+      "why": "git מדווח עליה כמתעלמת; נבנית מחדש",
+      "consequence": "הבנייה או ההתקנה הבאה יוצרות אותה שוב; עד ריקון הפח ניתן לשחזר",
+      "id": "41ff526ac5e2fc1b"
+     },
+     {
+      "count": null,
+      "preselected": false,
+      "detail": "בתוך leadspark",
+      "parent": "/Users/home/Code/questo/leadspark",
+      "verb": "trash",
+      "group": "review",
+      "kind": "ignored_dir",
+      "label": "dist",
+      "path": "/Users/home/Code/questo/leadspark/dist",
+      "bytes": null,
+      "why": "תוצר בנייה ש-git מתעלם ממנו",
+      "consequence": "הבנייה או ההתקנה הבאה יוצרות אותה שוב; עד ריקון הפח ניתן לשחזר",
+      "id": "1ad59a7dd61893d1"
+     },
+     {
+      "count": null,
+      "preselected": false,
+      "detail": "בתוך android-app",
+      "parent": "/Users/home/Code/old/android-app",
+      "verb": "trash",
+      "group": "review",
+      "kind": "ignored_dir",
+      "label": "build",
+      "path": "/Users/home/Code/old/android-app/build",
+      "bytes": 1503238554,
+      "why": "תוצר בנייה; הפרויקט לא השתנה 211 ימים",
+      "consequence": "הבנייה או ההתקנה הבאה יוצרות אותה שוב; עד ריקון הפח ניתן לשחזר",
+      "id": "6896a4654d78c0c3"
+     },
+     {
+      "count": null,
+      "preselected": false,
+      "detail": "בתוך android-app",
+      "parent": "/Users/home/Code/old/android-app",
+      "verb": "trash",
+      "group": "review",
+      "kind": "ignored_dir",
+      "label": ".gradle",
+      "path": "/Users/home/Code/old/android-app/.gradle",
+      "bytes": 408944640,
+      "why": "git מדווח עליה כמתעלמת; נבנית מחדש",
+      "consequence": "הבנייה או ההתקנה הבאה יוצרות אותה שוב; עד ריקון הפח ניתן לשחזר",
+      "id": "e051ac33fb773c0a"
+     },
+     {
+      "count": null,
+      "preselected": false,
+      "detail": "בתוך COFOUNDER",
+      "parent": "/Users/home/Code/COFOUNDER",
+      "verb": "trash",
+      "group": "review",
+      "kind": "ignored_dir",
+      "label": ".venv",
+      "path": "/Users/home/Code/COFOUNDER/.venv",
+      "bytes": 1288490189,
+      "why": "git מדווח עליה כמתעלמת; נבנית מחדש",
+      "consequence": "הבנייה או ההתקנה הבאה יוצרות אותה שוב; עד ריקון הפח ניתן לשחזר",
+      "id": "6adb429aac6fa943"
+     },
+     {
+      "count": null,
+      "preselected": false,
+      "detail": "בתוך COFOUNDER",
+      "parent": "/Users/home/Code/COFOUNDER",
+      "verb": "trash",
+      "group": "review",
+      "kind": "ignored_dir",
+      "label": "ops/__pycache__",
+      "path": "/Users/home/Code/COFOUNDER/ops/__pycache__",
+      "bytes": 3250586,
+      "why": "git מדווח עליה כמתעלמת; נבנית מחדש",
+      "consequence": "הבנייה או ההתקנה הבאה יוצרות אותה שוב; עד ריקון הפח ניתן לשחזר",
+      "id": "aed7ce8f6520d460"
+     },
+     {
+      "count": null,
+      "preselected": false,
+      "detail": "ענף agent-7/statusline נשאר במאגר",
+      "parent": "/Users/home/Code/COFOUNDER",
+      "verb": "trash",
+      "group": "review",
+      "kind": "worktree",
+      "label": "worktree agent-7",
+      "path": "/Users/home/Code/COFOUNDER/.worktrees/agent-7",
+      "bytes": 429916160,
+      "why": "נקי, לא נעול, לא נגעו בו 24 שעות, אין בו סשן חי",
+      "consequence": "התיקייה לפח ואז git worktree prune; הענף והקומיטים נשארים",
+      "id": "de0c6ff60dc98555"
+     },
+     {
+      "count": null,
+      "preselected": false,
+      "detail": "ענף agent-9/feed נשאר במאגר",
+      "parent": "/Users/home/Code/COFOUNDER",
+      "verb": "trash",
+      "group": "review",
+      "kind": "worktree",
+      "label": "worktree agent-9",
+      "path": "/Users/home/Code/COFOUNDER/.worktrees/agent-9",
+      "bytes": 406847488,
+      "why": "נקי, לא נעול, לא נגעו בו 24 שעות, אין בו סשן חי",
+      "consequence": "התיקייה לפח ואז git worktree prune; הענף והקומיטים נשארים",
+      "id": "2bb6e57ce9d4795c"
+     },
+     {
+      "count": null,
+      "preselected": false,
+      "detail": "ענף agent-12/reset-watch נשאר במאגר",
+      "parent": "/Users/home/Code/COFOUNDER",
+      "verb": "trash",
+      "group": "review",
+      "kind": "worktree",
+      "label": "worktree agent-12",
+      "path": "/Users/home/Code/COFOUNDER/.worktrees/agent-12",
+      "bytes": 369098752,
+      "why": "נקי, לא נעול, לא נגעו בו 24 שעות, אין בו סשן חי",
+      "consequence": "התיקייה לפח ואז git worktree prune; הענף והקומיטים נשארים",
+      "id": "b6246c1df989cb92"
+     },
+     {
+      "count": null,
+      "preselected": false,
+      "detail": "ענף agent-15/pane-events נשאר במאגר",
+      "parent": "/Users/home/Code/COFOUNDER",
+      "verb": "trash",
+      "group": "review",
+      "kind": "worktree",
+      "label": "worktree agent-15",
+      "path": "/Users/home/Code/COFOUNDER/.worktrees/agent-15",
+      "bytes": null,
+      "why": "נקי, לא נעול, לא נגעו בו 24 שעות, אין בו סשן חי",
+      "consequence": "התיקייה לפח ואז git worktree prune; הענף והקומיטים נשארים",
+      "id": "1e38fd01aa16788c"
+     },
+     {
+      "count": null,
+      "preselected": false,
+      "detail": "ענף redesign-a נשאר במאגר",
+      "parent": "/Users/home/Code/questo/site",
+      "verb": "trash",
+      "group": "review",
+      "kind": "worktree",
+      "label": "worktree redesign-a",
+      "path": "/Users/home/Code/questo/site/.worktrees/redesign-a",
+      "bytes": 100663296,
+      "why": "נקי, לא נעול, לא נגעו בו 24 שעות, אין בו סשן חי",
+      "consequence": "התיקייה לפח ואז git worktree prune; הענף והקומיטים נשארים",
+      "id": "1f7a8cd35e38e657"
+     },
+     {
+      "count": null,
+      "preselected": false,
+      "detail": "ענף redesign-b נשאר במאגר",
+      "parent": "/Users/home/Code/questo/site",
+      "verb": "trash",
+      "group": "review",
+      "kind": "worktree",
+      "label": "worktree redesign-b",
+      "path": "/Users/home/Code/questo/site/.worktrees/redesign-b",
+      "bytes": 95420416,
+      "why": "נקי, לא נעול, לא נגעו בו 24 שעות, אין בו סשן חי",
+      "consequence": "התיקייה לפח ואז git worktree prune; הענף והקומיטים נשארים",
+      "id": "448ea3655d59b270"
+     },
+     {
+      "count": null,
+      "preselected": false,
+      "detail": "ענף hotfix/forms נשאר במאגר",
+      "parent": "/Users/home/Code/questo/site",
+      "verb": "trash",
+      "group": "review",
+      "kind": "worktree",
+      "label": "worktree hotfix-forms",
+      "path": "/Users/home/Code/questo/site/.worktrees/hotfix-forms",
+      "bytes": 92274688,
+      "why": "נקי, לא נעול, לא נגעו בו 24 שעות, אין בו סשן חי",
+      "consequence": "התיקייה לפח ואז git worktree prune; הענף והקומיטים נשארים",
+      "id": "f99ec5e3eda2f3ea"
+     }
+    ]
+   }
+  }
+ },
+ "canned": {
+  "measure": {
+   "6f1c2a90-3b1e-4d6a-9a52-0c2f7d1e8b41": {
+    "plain": {
+     "via": "cofounder:quds2",
+     "state": "ok",
+     "tookMs": 1240,
+     "after": [
+      {
+       "kind": "five_hour",
+       "label": "5 שעות",
+       "percent": 43.1,
+       "resetsAt": 1797718440000,
+       "origin": "שרת השימוש, דרך quds2"
+      },
+      {
+       "kind": "weekly_all",
+       "label": "שבועי (הכל)",
+       "percent": 71.2,
+       "resetsAt": 1797973200000,
+       "origin": "שרת השימוש, דרך quds2"
+      },
+      {
+       "kind": "weekly_scoped:fable",
+       "label": "שבועי Fable",
+       "percent": 94.3,
+       "resetsAt": 1797951600000,
+       "origin": "שרת השימוש, דרך quds2"
+      }
+     ]
+    }
+   },
+   "b308d6e8-71c4-4f0e-8d2b-5a9e3c6f1a07": {
+    "plain": {
+     "via": "vault:gmail-max",
+     "state": "ok",
+     "tookMs": 860,
+     "after": [
+      {
+       "kind": "five_hour",
+       "label": "5 שעות",
+       "percent": 8,
+       "resetsAt": 1797726000000,
+       "origin": "שרת השימוש, דרך gmail-max"
+      },
+      {
+       "kind": "weekly_all",
+       "label": "שבועי (הכל)",
+       "percent": 52.5,
+       "resetsAt": 1798077600000,
+       "origin": "שרת השימוש, דרך gmail-max"
+      },
+      {
+       "kind": "weekly_scoped:fable",
+       "label": "שבועי Fable",
+       "percent": 61,
+       "resetsAt": 1798077600000,
+       "origin": "שרת השימוש, דרך gmail-max"
+      }
+     ]
+    }
+   },
+   "84284cfa-2d9b-4e31-b7a6-e1f05c9d3b28": {
+    "plain": {
+     "via": "none",
+     "state": "expired",
+     "stateReason": "הטוקן פג. מדידה דורשת תור קצר של Haiku על החשבון הזה",
+     "tookMs": 15,
+     "after": []
+    },
+    "refresh": {
+     "via": "cofounder:quds1 --probe",
+     "state": "ok",
+     "tookMs": 9400,
+     "after": [
+      {
+       "kind": "five_hour",
+       "label": "5 שעות",
+       "percent": 1,
+       "resetsAt": 1797728280000,
+       "origin": "שרת השימוש, דרך quds1"
+      },
+      {
+       "kind": "weekly_all",
+       "label": "שבועי (הכל)",
+       "percent": 55.9,
+       "resetsAt": 1797811200000,
+       "origin": "שרת השימוש, דרך quds1"
+      },
+      {
+       "kind": "weekly_scoped:fable",
+       "label": "שבועי Fable",
+       "percent": 100,
+       "resetsAt": 1797811200000,
+       "origin": "שרת השימוש, דרך quds1"
+      }
+     ]
+    }
+   },
+   "c9e4a7b2-5f13-4a8d-9e60-3b7d2c1f8e95": {
+    "plain": {
+     "via": "vault:office",
+     "state": "invalid",
+     "stateReason": "כניסה מתה: נדרש login",
+     "tookMs": 20,
+     "after": []
+    },
+    "refresh": {
+     "via": "vault:office (ניסיון חוזר)",
+     "state": "invalid",
+     "stateReason": "הרענון נדחה שוב (400 invalid_grant): נדרש login",
+     "tookMs": 640,
+     "after": []
+    }
+   },
+   "label:elishevap10": {
+    "plain": {
+     "via": "none",
+     "state": "no_login",
+     "stateReason": "אין כניסה: נדרש login",
+     "tookMs": 2,
+     "after": []
+    }
+   }
+  },
+  "refuse": {
+   "b6246c1df989cb92": "ה-worktree השתנה מאז הסימון - לא יועבר לפח"
+  },
+  "applyFail": {
+   "6896a4654d78c0c3": "Finder סירב להעביר לפח (התיקייה בשימוש)"
+  },
+  "volumeRatio": 1
+ }
+}

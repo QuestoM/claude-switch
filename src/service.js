@@ -682,17 +682,22 @@ ${argXml}
 `;
 }
 
-/** Write the plist and (re)load the agent so the watcher runs permanently. */
-function serviceInstall() {
-  const uid = process.getuid();
-  const file = plistPath();
-  const xml = renderPlist({
-    execPath: process.execPath,
+/** The plist text serviceInstall writes (exported for tests). */
+function servicePlistXml(uid = process.getuid()) {
+  return renderPlist({
+    execPath: require('./util').stableNodePath(),
     binPath: BIN,
     uid,
     home: cfg.home,
     logFile: cfg.serviceLogFile,
   });
+}
+
+/** Write the plist and (re)load the agent so the watcher runs permanently. */
+function serviceInstall() {
+  const uid = process.getuid();
+  const file = plistPath();
+  const xml = servicePlistXml(uid);
   ensureSwitchHome();
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(file, xml, { mode: 0o644 });
@@ -783,6 +788,7 @@ module.exports = {
   // exported for tests / reuse
   freshSamples,
   renderPlist,
+  servicePlistXml,
   readSamples,
   gateSwap,
   isWatchCommand,
