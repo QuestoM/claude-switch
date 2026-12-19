@@ -603,12 +603,13 @@
           acc.plan ? h('span', { class: 'chip plan' }, ltr(acc.plan)) : null,
           acc.org ? h('span', { class: 'muted org' }, acc.org) : null),
         h('div', { class: 'card-actions' }, measureBtn)),
-      h('ul', { class: 'logins' }, acc.logins.map((l) =>
+      h('ul', { class: 'logins' }, foldLogins(acc).map((l) =>
         h('li', { 'data-key': l.id },
           h('span', { class: ['dot', `ls-${l.state}`], 'aria-hidden': 'true' }),
           ltr(l.label, 'mono login-label'),
           h('span', { class: 'login-kind' }, loginKind(l),
-            l.kind === 'shared' ? ', פעילה עכשיו' : '',
+            l.kind === 'shared' ? (l.vaultAlias ? '; רשומה בכספת בשם ' : ', פעילה עכשיו') : '',
+            l.vaultAlias ? ltr(l.vaultAlias, 'mono') : '',
             l.activeShared ? ' · היא הכניסה המשותפת עכשיו' : '',
             l.users && l.users.length ? ` · של ${l.users.join(', ')}` : ''),
           h('span', { class: ['login-state', `ls-${l.state}`] }, loginState(l)),
@@ -626,6 +627,59 @@
         h('span', { class: 'muted' }, acc.lastMeasure && acc.lastMeasure.at ? ['מדידה אחרונה ', ago(acc.lastMeasure.at), acc.lastMeasure.via ? [' דרך ', ltr(acc.lastMeasure.via)] : ''] : 'לא נמדד מעולם')));
   }
   const cssId = (k) => k.replace(/[^a-zA-Z0-9_-]/g, '_');
+
+  // policyLogic:start (pure; test/ui-server.js extracts and runs this block)
+  function hasCandidate(r) {
+    return !!(r && Array.isArray(r.candidates) && r.candidates.some((c) => c.main && c.main.eligible));
+  }
+  /**
+   * What the policy card may claim. The route file is what the launcher follows; `computed` is the
+   * decision made now from the same store the account cards read. Red only when both have nobody.
+   */
+  function policyFlags(p) {
+    const file = (p && p.route) || null;
+    const comp = (p && p.computed) || null;
+    const red = !!file && !hasCandidate(file) && (comp ? !hasCandidate(comp) : true);
+    const diffs = [];
+    if (file && comp) {
+      for (const kind of ['main', 'fable']) {
+        const fh = file[kind] ? file[kind].home : null;
+        const ch = comp[kind] ? comp[kind].home : null;
+        if (ch && ch !== fh) diffs.push({ kind, choice: comp[kind] });
+      }
+    }
+    const h = (p && p.health) || null;
+    const health = h && h.consecutiveFailures > 0
+      ? { stage: (h.lastError && h.lastError.stage) || null, at: (h.lastError && h.lastError.at) || h.lastAttemptAt || null, nextTryAt: h.nextTryAt || null, count: h.consecutiveFailures }
+      : null;
+    return { red, diffs, health, noFile: !file, computedMain: (comp && comp.main) || null };
+  }
+  /** Logins ending within `soonMs`, one per account and instant, named by a home before a vault entry. */
+  function expiringLogins(accounts, now, soonMs) {
+    const out = [];
+    const seen = new Set();
+    for (const a of accounts || []) {
+      const ls = (a.logins || []).slice().sort((x, y) => Number(x.kind === 'vault') - Number(y.kind === 'vault'));
+      for (const l of ls) {
+        if (l.loginExpiresAt == null || l.loginExpiresAt <= now || l.loginExpiresAt - now > soonMs) continue;
+        const k = `${a.key}|${l.loginExpiresAt}`;
+        if (seen.has(k)) continue;
+        seen.add(k);
+        out.push({ id: l.id, label: l.label, kind: l.kind, at: l.loginExpiresAt });
+      }
+    }
+    return out.sort((x, y) => x.at - y.at);
+  }
+  /** The vault entry that is the live shared login is the shared login itself: one line, not two. */
+  function foldLogins(acc) {
+    const logins = (acc && acc.logins) || [];
+    const shared = logins.find((l) => l.kind === 'shared');
+    if (!shared) return logins;
+    const alias = logins.filter((l) => l.kind === 'vault' && l.activeShared);
+    if (!alias.length) return logins;
+    return logins.filter((l) => !alias.includes(l)).map((l) => (l === shared ? Object.assign({}, l, { vaultAlias: alias.map((v) => v.label).join(', ') }) : l));
+  }
+  // policyLogic:end
 
   // ---------------------------------------------------------------- policy (SPEC 12)
   const RULE_TEXT = {
@@ -686,6 +740,19 @@
     return el.concat(list.filter((c) => !(c.main && c.main.eligible)));
   }
 
+  /** A home's readings in the decision made now (the same store as the cards), when there is one. */
+  function computedCand(home) {
+    const p = data('policy');
+    const c = p && p.computed && p.computed.candidates;
+    return (c && c.find((x) => x.home === home)) || null;
+  }
+  function readError(home) {
+    const p = data('policy');
+    const ph = p && p.health && p.health.perHome && p.health.perHome[home];
+    if (!ph || !ph.lastReadError) return null;
+    return `קריאה נכשלה ב-${dateTime(ph.lastReadError.at)}${ph.retryAt ? `, ניסיון הבא ${dateTime(ph.retryAt)}` : ''}`;
+  }
+
   function policyCard() {
     const ps = sec('policy');
     const p = data('policy');
@@ -694,19 +761,34 @@
     const kids = [h('div', { class: 'pc-head' }, h('h2', null, 'המעבר האוטומטי'),
       p && p.route ? h('span', { class: 'muted small' }, `המדיניות חישבה ${ago(p.route.tickAt)}`) : null)];
     const route = p && p.route;
+    const flags = policyFlags(p);
+    const healthLine = () => (flags.health
+      ? h('p', { class: 'muted small pc-quiet', 'data-key': 'health' },
+          `הבדיקה האחרונה לא הצליחה לקרוא (${flags.health.stage || 'שלב לא ידוע'}, ${flags.health.at ? dateTime(flags.health.at) : 'מועד לא ידוע'}); ניסיון הבא ${flags.health.nextTryAt ? dateTime(flags.health.nextTryAt) : 'לא ידוע'}. ההחלטה נשענת על המדידות האחרונות.`)
+      : null);
     if (!route) {
-      kids.push(h('div', { class: 'band warn', role: 'status' },
-        h('strong', null, 'אין מסלול: עבודה חדשה מתחילה על הכניסה המשותפת. '),
-        h('span', { class: 'muted' }, mixed((p && p.error) || (ps && ps.error) || 'route.json לא נקרא'))));
+      kids.push(h('div', { class: 'band warn', role: 'status', 'data-key': 'nofile' },
+        h('strong', null, 'אין מסלול כתוב: עבודה חדשה מתחילה על הכניסה המשותפת'),
+        flags.computedMain ? h('div', { class: 'seq wrap' }, h('span', null, 'החישוב הנוכחי:'), who(flags.computedMain)) : null,
+        h('div', { class: 'muted small' }, mixed((p && p.error) || (ps && ps.error) || 'route.json לא נקרא'))));
+      kids.push(healthLine());
       if (p && p.mode !== 'route') kids.push(h('p', { class: 'muted small mode-line' }, 'מצב ישן: המדיניות מחשבת ומציגה, אבל המעבר האוטומטי עוד לא הופעל'));
       return h('section', { class: 'policy-card', 'data-key': 'policy' }, kids);
     }
-    if (route.alert) {
+    // Red only when the file and the decision made now both have nobody (01:16 lesson).
+    if (flags.red) {
       kids.push(h('div', { class: 'band bad', role: 'alert', 'data-key': 'alert' },
         h('strong', null, 'אין חשבון שמיש כרגע. נשארים על ', route.main ? (route.main.email ? ltr(route.main.email) : ltr(route.main.home, 'mono')) : 'הכניסה המשותפת', '.'),
-        h('div', null, mixed(route.alert.text)),
-        h('div', { class: 'small' }, `מאז ${dateTime(route.alert.since)} (${ago(route.alert.since)})`)));
+        route.alert ? h('div', null, mixed(route.alert.text)) : null,
+        route.alert ? h('div', { class: 'small' }, `מאז ${dateTime(route.alert.since)} (${ago(route.alert.since)})`) : null));
     }
+    for (const dfx of flags.diffs) {
+      kids.push(h('div', { class: 'band warn', role: 'status', 'data-key': `diff-${dfx.kind}` },
+        h('span', { class: 'seq wrap' },
+          h('strong', null, dfx.kind === 'fable' ? 'Fable, החישוב הנוכחי:' : 'החישוב הנוכחי:'), h('span', null, who(dfx.choice), '.'),
+          h('span', null, `הקובץ שלפיו נפתחת עבודה חדשה עוד לא התעדכן (חושב ${ago(route.tickAt)})`))));
+    }
+    kids.push(healthLine());
     // The launcher falls back to the shared dir whenever the route is not fresh (stayed or not).
     if (!p.fresh || !p.service.installed) {
       const last = p.service.lastTickAt || route.tickAt;
@@ -726,11 +808,20 @@
     kids.push(h('div', { class: 'pc-line', 'data-key': 'l2' },
       h('div', { class: 'pc-what' }, 'עבודה שצריכה Fable:'),
       h('div', { class: 'pc-body' },
-        !fable ? h('span', null, 'אין כרגע חשבון עם Fable', main ? h('span', { class: 'muted' }, '; עבודה כזו מתחילה על החשבון של העבודה החדשה') : null)
+        !fable ? (route.fableNote ? h('span', null, mixed(route.fableNote)) : h('span', null, 'אין כרגע חשבון עם Fable'))
           : main && fable.home === main.home ? h('span', null, 'אותו חשבון')
           : [who(fable), h('div', { class: 'muted small' }, 'הכלל: ', RULE_TEXT[fable.rule] || fable.rule),
              fable.fableWindow ? windowRow(readingWindow(fable.fableWindow, 'weekly_scoped:fable', 'שבועי Fable')) : null])));
     const nx = route.next;
+    // Sessions keep the account they began on; one quiet line says how many do so now.
+    const sd = data('sessions');
+    if (main && sd) {
+      const elsewhere = sd.sessions.filter((x) => {
+        const hm = homeOfLogin(x.login && x.login.id);
+        return hm && hm !== main.home;
+      }).length;
+      if (elsewhere) kids.push(h('p', { class: 'muted small pc-quiet', 'data-key': 'elsewhere' }, elsewhere === 1 ? 'סשן אחד רץ וממשיך על החשבון שהתחיל בו' : `${elsewhere} סשנים רצים ממשיכים על החשבון שהתחילו בו`));
+    }
     kids.push(h('div', { class: 'pc-line', 'data-key': 'l3' },
       h('div', { class: 'pc-what' }, 'המעבר הבא:'),
       h('div', { class: 'pc-body' }, !nx ? h('span', null, 'אין מעבר מתוכנן')
@@ -751,18 +842,22 @@
       open ? h('table', { class: 'grid' },
         h('thead', null, h('tr', null, ['בית', 'חשבון', 'שבועי', 'Fable', 'עבודה חדשה', 'Fable'].map((t, i) => h('th', { scope: 'col', 'data-key': String(i) }, t)))),
         h('tbody', null,
-          cands.map((c) => h('tr', { 'data-key': `pc-${c.home}`, class: main && c.home === main.home ? 'chosen-row' : null },
-            h('td', null, ltr(c.home, 'mono')),
+          cands.map((c) => {
+            const now = computedCand(c.home) || c;
+            const rerr = readError(c.home);
+            return h('tr', { 'data-key': `pc-${c.home}`, class: main && c.home === main.home ? 'chosen-row' : null },
+            h('td', null, ltr(c.home, 'mono'), rerr ? h('div', { class: 'muted small' }, rerr) : null),
             h('td', null, c.email ? ltr(c.email) : h('span', { class: 'muted' }, '—')),
-            h('td', null, pctCell(c.weekly)),
-            h('td', null, pctCell(c.fableWindow)),
+            h('td', null, pctCell(now.weekly)),
+            h('td', null, pctCell(now.fableWindow)),
             h('td', null, reasonCell(c.main, main && c.home === main.home)),
-            h('td', null, reasonCell(c.fable, fable && c.home === fable.home)))),
+            h('td', null, reasonCell(c.fable, fable && c.home === fable.home)));
+          }),
           (route.parked || []).map((x) => h('tr', { 'data-key': `pk-${x.vaultId}`, class: 'parked' },
             h('td', null, ltr(x.vaultId, 'mono')),
             h('td', null, x.email ? ltr(x.email) : h('span', { class: 'muted' }, '—')),
             h('td', { colspan: 4 }, h('span', { class: 'muted small' }, 'אין בית: רק בכספת'), x.why ? h('span', { class: 'muted small' }, ' · ', mixed(x.why)) : null))))) : null));
-    return h('section', { class: ['policy-card', route.alert ? 'has-alert' : null], 'data-key': 'policy' }, kids);
+    return h('section', { class: ['policy-card', flags.red ? 'has-alert' : null], 'data-key': 'policy' }, kids);
   }
 
   function renderAccounts() {
@@ -780,15 +875,11 @@
     kids.push(...sectionNotices(['accounts']));
     kids.push(policyCard());
     if (d) {
-      const soon = [];
-      for (const a of d.accounts) for (const l of a.logins) {
-        if (l.loginExpiresAt != null && l.loginExpiresAt > Date.now() && l.loginExpiresAt - Date.now() <= SOON_MS) soon.push(l);
-      }
-      soon.sort((x, y) => x.loginExpiresAt - y.loginExpiresAt);
+      const soon = expiringLogins(d.accounts, Date.now(), SOON_MS);
       if (soon.length) {
         kids.push(h('p', { class: 'notice warn seq wrap', 'data-key': 'expiring', role: 'status' },
           h('strong', null, soon.length === 1 ? 'כניסה אחת פגה בקרוב:' : `${soon.length} כניסות פגות בקרוב:`),
-          soon.map((l, i) => h('span', { class: 'seq', 'data-key': l.id }, ltr(l.label, 'mono'), h('span', null, `ב-${shortDate(l.loginExpiresAt)}${i < soon.length - 1 ? ',' : ''}`)))));
+          soon.map((l, i) => h('span', { class: 'seq', 'data-key': l.id }, ltr(l.label, 'mono'), h('span', null, `ב-${shortDate(l.at)}${i < soon.length - 1 ? ',' : ''}`)))));
       }
     }
     if (ui.errors['measure-all']) kids.push(h('p', { class: 'inline-error', 'data-key': 'err-all', role: 'alert' }, ui.errors['measure-all']));
@@ -851,7 +942,7 @@
     return h('div', { class: 'resume' },
       h('code', { class: 'mono copyable', dir: 'ltr', 'data-key': 'cmd' }, cmd),
       h('button', { type: 'button', class: 'btn ghost small', 'data-action': 'copy', 'data-text': cmd }, ui.copied === cmd ? 'הועתק' : 'העתק'),
-      h('span', { class: 'muted small' }, 'ימשיך על החשבון הפעיל'));
+      h('span', { class: 'muted small' }, mixed("Claude Code ישאל על איזה חשבון להמשיך. הבחירה 'Copy to ... and continue' ממשיכה בעותק של השיחה על החשבון הפעיל.")));
   }
 
   function sessionRow(s, max) {

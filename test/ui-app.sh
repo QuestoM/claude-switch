@@ -70,7 +70,11 @@ const srv = http.createServer((req, res) => {
     res.writeHead(200, {'content-type': 'application/json'});
     return res.end(JSON.stringify({ok: true, pid: process.pid, version: 'stub', demo}));
   }
-  if (u.pathname === '/') { res.writeHead(200, {'content-type': 'text/html; charset=utf-8'}); return res.end(page); }
+  if (u.pathname === '/') {
+    // A 'never-ready' marker in the state dir serves a page that never sets __csReady.
+    const body = fs.existsSync(path.join(dir, 'never-ready')) ? page.replace('window.__csReady=true', 'void 0') : page;
+    res.writeHead(200, {'content-type': 'text/html; charset=utf-8'}); return res.end(body);
+  }
   res.writeHead(404); res.end();
 });
 srv.listen(wantPort || 0, '127.0.0.1', () => {
@@ -222,6 +226,19 @@ BAD="$T/csdir-bad"; mkdir -p "$BAD"; touch "$BAD/stub-fail"
 r="$(CLAUDE_SWITCH_DIR="$BAD" "$BIN" --snapshot "$T/bad.png" --timeout 3000 2>>"$T/stderr.log")"; rc=$?
 [ $rc -eq 1 ] && [ "$(jget "$r" ok)" = "false" ] && [ ! -e "$T/bad.png" ] && ok "--snapshot reports a server that cannot start: $r" \
   || fail "bad server: rc=$rc $r"
+NR="$T/csdir-never"; mkdir -p "$NR"; touch "$NR/never-ready"; STUB_DIRS+=("$NR")
+ms() { perl -MTime::HiRes=time -e 'printf "%d", time*1000'; }
+t1=$(ms)
+r="$(CLAUDE_SWITCH_DIR="$NR" "$BIN" --snapshot "$T/never.png" --timeout 2000 2>>"$T/stderr.log")"; rc=$?
+el=$(( $(ms) - t1 ))
+[ $rc -ne 0 ] && [ "$(jget "$r" ok)" = "false" ] && [ "$el" -lt 15000 ] && [ ! -e "$T/never.png" ] \
+  && ok "--snapshot --timeout 2000 on a page that is never ready exits $rc after $el ms: $r" || fail "never-ready: rc=$rc ${el} ms $r"
+t1=$(ms)
+r="$(CS_TEST_BLOCK_MAIN=1 "$BIN" --snapshot "$T/wd.png" --demo --timeout 2000 2>>"$T/stderr.log")"; rc=$?
+el=$(( $(ms) - t1 ))
+sleep 0.3; left="$(pgrep -f "$T/repo/bin/claude-switch.js ui --serve --demo" || true)"
+[ $rc -eq 1 ] && [[ "$r" == *"watchdog: snapshot did not finish"* ]] && [ "$el" -lt 15000 ] && [ -z "$left" ] \
+  && ok "watchdog ends a run whose main thread is stuck after $el ms and kills its demo server: $r" || fail "watchdog: rc=$rc ${el} ms left=$left $r"
 r="$("$BIN" --snapshot "$T/x.png" --screen nosuch 2>>"$T/stderr.log")"; rc=$?
 [ $rc -eq 1 ] && [ "$(jget "$r" ok)" = "false" ] && ok "--snapshot rejects a bad --screen: $r" || fail "bad screen: $r"
 
@@ -234,6 +251,10 @@ if kill -0 $apid 2>/dev/null; then kill $apid; fail "normal mode did not exit wi
 line="$(tail -1 "$TF" 2>/dev/null)"
 if [[ "$line" == *handedOverToPid* ]]; then
   echo "     (skipped: another regular Claude Switch instance is running: $line)"
+elif [[ "$line" == *'"readyMs":null'* && "$line" == *'"windowVisible":false'* ]]; then
+  # Not a shell defect: an unactivated window off the active Space (or covered) is paused by WebKit.
+  [[ "$line" == *'"didFinishMs":'[0-9]* ]] && ok "normal mode loaded the page and exited; ready not measurable, window not visible on this desktop: $line" \
+    || fail "timing line: $line"
 else
   "$NODE" -e '
     const o = JSON.parse(process.argv[1]);

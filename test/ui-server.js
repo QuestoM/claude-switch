@@ -573,6 +573,8 @@ async function main() {
     let reads = 0;
     collectors.policyTick = { readRoute: (a) => { reads++; assert.ok(a && typeof a.now === 'number'); return { route, fresh: true, ageMs: 60000 }; } };
     collectors.policyService = { status: () => ({ installed: true, lastTickAt: route.tickAt }) };
+    collectors.policyTick.preview = (a) => { assert.ok(a && typeof a.now === 'number'); return Object.assign({}, route, { main: { home: 'work2' } }); };
+    fs.writeFileSync(path.join(home, 'policy-health.json'), JSON.stringify({ lastAttemptAt: 1, lastOkAt: 1, consecutiveFailures: 1, lastError: { at: 1, stage: 'keychain', text: 'x' }, nextTryAt: 2, perHome: {} }));
     const realFetch = globalThis.fetch;
     let fetched = 0;
     globalThis.fetch = (...a) => { fetched++; return realFetch(...a); };
@@ -585,7 +587,13 @@ async function main() {
         const st = await req(s.port, 'GET', '/api/state', { token: s.token });
         const p = st.json.sections.policy;
         assert.strictEqual(p.error, null);
-        assert.deepStrictEqual(p.data, { route, fresh: true, ageMs: 60000, service: { installed: true, lastTickAt: route.tickAt }, mode: 'route', error: null });
+        assert.strictEqual(p.data.computed.main.home, 'work2', 'computed served');
+        assert.ok(typeof p.data.computed.computedAt === 'number');
+        assert.strictEqual(p.data.health.consecutiveFailures, 1, 'health served');
+        const { computed, health, ...rest } = p.data;
+        void computed;
+        void health;
+        assert.deepStrictEqual(rest, { route, fresh: true, ageMs: 60000, service: { installed: true, lastTickAt: route.tickAt }, mode: 'route', error: null });
         // refreshed every 30 s while a page polls, not more often
         s._tick();
         await sleep(10);
@@ -629,7 +637,54 @@ async function main() {
       assert.strictEqual(s.sections.policy.data.route, null);
       assert.ok(/EACCES/.test(s.sections.policy.error) && /launchctl gone/.test(s.sections.policy.error));
     });
-    ok('policy section: {route, fresh, ageMs, service, mode}; every 30 s; no collector, no network; missing module or file -> route null with the reason');
+    ok('policy section: {route, fresh, ageMs, service, mode, computed, health}; every 30 s; no collector, no network; missing module or file -> route null with the reason');
+  }
+
+  // --- the policy card's rules (the 01:16 lesson), the expiry banner, the folded vault line ---
+  {
+    const src = fs.readFileSync(path.join(__dirname, '..', 'src', 'ui', 'web', 'app.js'), 'utf8');
+    const m = src.match(/\/\/ policyLogic:start[^\n]*\n([\s\S]*?)\/\/ policyLogic:end/);
+    assert.ok(m, 'policyLogic block found in app.js');
+    const L = new Function(`${m[1]}; return { policyFlags, expiringLogins, foldLogins, hasCandidate };`)();
+    const fx = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'src', 'ui', 'demo-fixture.json'), 'utf8'));
+    const P = fx.sections.policy.data;
+    const V = fx.variants;
+    // normal: nothing to warn about
+    const f0 = L.policyFlags(P);
+    assert.strictEqual(f0.red, false);
+    assert.deepStrictEqual(f0.diffs, []);
+    assert.strictEqual(f0.health, null);
+    // 01:16: the file says nobody, the decision made now has a candidate -> no red band, one amber line
+    const f1 = L.policyFlags(V['0116'].policy);
+    assert.strictEqual(L.hasCandidate(V['0116'].policy.route), false, 'the file has no candidate');
+    assert.strictEqual(f1.red, false, 'no red band while computed has a candidate');
+    assert.ok(f1.diffs.some((x) => x.kind === 'main' && x.choice.home === 'shared'), 'amber line names the computed main');
+    assert.ok(f1.health && f1.health.stage === 'keychain' && f1.health.count === 2, 'health line');
+    // both have nobody -> red
+    assert.strictEqual(L.policyFlags(V.alert.policy).red, true, 'red when the file and computed both have nobody');
+    // no file -> never red; the computed choice is named
+    const f3 = L.policyFlags(Object.assign({}, P, { route: null }));
+    assert.strictEqual(f3.red, false);
+    assert.strictEqual(f3.noFile, true);
+    assert.strictEqual(f3.computedMain.home, 'shared');
+    // without computed, the file alone decides (old behaviour)
+    assert.strictEqual(L.policyFlags(Object.assign({}, V['0116'].policy, { computed: null })).red, true);
+    // expiry banner: one entry per account and instant, named by the home
+    const accs = fx.sections.accounts.data.accounts;
+    const soon = L.expiringLogins(accs, fx.fixtureNow, 14 * 86400000);
+    const keys = soon.map((x) => x.at + '|' + x.label);
+    assert.strictEqual(new Set(keys).size, keys.length, 'no duplicate');
+    const a1 = accs[0];
+    assert.strictEqual(a1.logins.filter((l) => l.loginExpiresAt === a1.logins[0].loginExpiresAt).length, 2, 'fixture: shared and its vault entry end together');
+    assert.strictEqual(soon.filter((x) => x.label === 'charediblog').length, 1, 'charediblog once');
+    assert.strictEqual(soon.find((x) => x.label === 'charediblog').kind, 'shared', 'named by the home, not the vault entry');
+    assert.ok(soon.some((x) => x.label === 'gmail-max'));
+    // the vault entry that is the live shared login folds into the shared line
+    const folded = L.foldLogins(a1);
+    assert.ok(!folded.some((l) => l.id === 'vault:charediblog'), 'no second line');
+    assert.strictEqual(folded.find((l) => l.id === 'shared').vaultAlias, 'charediblog');
+    assert.strictEqual(L.foldLogins(accs[1]).length, accs[1].logins.length, 'nothing folded without a shared login');
+    ok('policy card: red only when the file and the current decision both have nobody; amber when they differ; expiry banner deduplicated; vault alias folded');
   }
 
   // --- the page's Hebrew durations follow the CLI's ---
@@ -744,6 +799,7 @@ async function main() {
     assert.strictEqual(rt.parked.length, 2, 'two parked accounts');
     const al = fx.variants.alert.policy.route;
     assert.ok(al.alert && al.stayed === true && al.main.rule === 'stay', 'the alert variant');
+    assert.ok(al.fable === null && typeof al.fableNote === 'string' && al.fableNote.length > 0, 'fable null carries fableNote');
     assert.ok(ss.some((x) => x.login && x.login.id === 'env:work1' && x.sessionId), 'a session on a home at its floor, with a session id');
     const logins = S.accounts.data.accounts.flatMap((a) => a.logins);
     const N = fx.fixtureNow;

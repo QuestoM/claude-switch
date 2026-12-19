@@ -292,7 +292,7 @@ async function main() {
     delete d0.writerCheck;
     refusal('run.lock', () => homes.add('gmail', { name, deps: d0 }), new RegExp(String(process.ppid)));
     fs.unlinkSync(cfg.runLockFile);
-    refusal('ps lists a watcher', () => homes.add('gmail', { name, deps: Object.assign(deps(), { writerCheck: undefined, psList: () => '777 node /x/bin/claude-switch.js watch\n' }) }), /777/);
+    refusal('ps lists a watcher', () => homes.add('gmail', { name, deps: Object.assign(deps(), { writerCheck: undefined, psList: () => '777 1 node /x/bin/claude-switch.js watch\n' }) }), /777/);
     // the dir already holds a login: oauthAccount, or an item
     const hl = dirOf('haslogin');
     fs.mkdirSync(hl, { recursive: true });
@@ -616,9 +616,36 @@ async function main() {
       for (const c of ['node /x/bin/claude-switch.js statusline', 'claude-switch exec -- -c', 'claude-switch ui --serve', 'claude-switch policy tick'])
         assert(!re.test(c), 'not a writer: ' + c);
       const w2 = world();
-      const d2 = Object.assign({}, w2.dd, { psList: () => `${process.pid} node claude-switch.js home add acct\n` });
+      const d2 = Object.assign({}, w2.dd, { psList: () => `${process.pid} 1 node claude-switch.js home add acct\n` });
       delete d2.writerCheck;
       assert(homes.add('acct', { deps: d2 }).ok, 'the own pid is not another writer');
+    }
+    // 5b. a recorded listing: own pid, its parent shell with the same text, an
+    //     unrelated shell with the text, and a real second node `check`.
+    {
+      const me = process.pid;
+      const shellPid = 40001;
+      const listing = (withCheck) =>
+        [
+          `    1     0 /sbin/launchd`,
+          `${shellPid} 39000 /bin/zsh -c cd /Users/home/Code/personal/claude-switch && node bin/claude-switch.js home add gmail-max --name gm`,
+          `39000     1 /Applications/Terminal.app/Contents/MacOS/Terminal`,
+          `${me} ${shellPid} /opt/homebrew/bin/node bin/claude-switch.js home add gmail-max --name gm`,
+          `50001     1 zsh -c node /x/bin/claude-switch.js check`,
+          `50002     1 /usr/bin/env node /x/bin/claude-switch.js use office`,
+          `50003     1 sudo -u home node /x/bin/claude-switch.js remove x`,
+          `50004     1 /bin/bash /x/bin/claude-switch.js run`,
+          `50005     1 /opt/homebrew/bin/node /x/bin/claude-switch.js statusline`,
+          `50006     1 /opt/homebrew/bin/node /x/bin/claude-switch.js exec -- -p check`,
+          withCheck ? `50007     1 /opt/homebrew/bin/node --max-old-space-size=200 /Users/home/Code/personal/claude-switch/bin/claude-switch.js check` : null,
+        ].filter(Boolean).join('\n') + '\n';
+      const dl = { pidAlive: () => false, psList: () => listing(false) };
+      assert(homes.defaultWriterCheck(dl) === null, 'own pid, its parent shell, unrelated shells/env/sudo, statusline and exec do not block');
+      const blocked = homes.defaultWriterCheck({ pidAlive: () => false, psList: () => listing(true) });
+      assert(blocked && blocked.pid === 50007, 'only the real second node check blocks: ' + JSON.stringify(blocked));
+      assert(homes.isWriterCommand('/usr/local/bin/claude-switch.js capture') && homes.isWriterCommand('claude-switch usage --refresh'), 'the bin as argv0 counts');
+      assert(!homes.isWriterCommand('node /x/other.js check') && !homes.isWriterCommand('timeout 5 node /x/bin/claude-switch.js check') && !homes.isWriterCommand('nohup node bin/claude-switch.js watch'), 'launchers and other scripts do not');
+      assert(homes.defaultWriterCheck({ pidAlive: () => false, psList: () => 'garbage\n' }).error, 'an unparsable listing is an error, not "none"');
     }
     // 8. a non-ASCII login over the limit is reported in bytes.
     if (process.platform === 'darwin') {

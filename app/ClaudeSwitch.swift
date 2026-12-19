@@ -78,9 +78,46 @@ func printLine(_ s: String) {
     FileHandle.standardOutput.write((s + "\n").data(using: .utf8)!)
 }
 
+// One result line per process: the main thread and the watchdog race for this lock.
+let resultLock = NSLock()
+
+/// Ends the process for certain. exit() runs atexit handlers and framework teardown, and
+/// one such run sat for about 30 minutes after printing its result at load above 100;
+/// _exit() does not wait on anything.
+func hardExit(_ code: Int32) -> Never {
+    fflush(stdout); fflush(stderr)
+    _exit(code)
+}
+
 func finish(ok: Bool, _ pairs: [(String, Any?)]) -> Never {
+    guard resultLock.try() else { sleep(5); hardExit(1) }   // the watchdog is already exiting
     printLine(jsonObject([("ok", ok)] + pairs))
-    exit(ok ? 0 : 1)
+    hardExit(ok ? 0 : 1)
+}
+
+// State the watchdog needs when the main run loop is stuck.
+var watchdogDemoPgid: pid_t = 0
+var watchdogDemoDir: String? = nil
+var watchdogTimer: DispatchSourceTimer? = nil
+
+/// Arms a background timer that prints a failure and exits even when the main thread is blocked.
+/// A private demo server is killed first.
+func armWatchdog(ms: Int, error: String) {
+    let t = DispatchSource.makeTimerSource(queue: DispatchQueue.global(qos: .userInitiated))
+    t.schedule(deadline: .now() + .milliseconds(ms))
+    t.setEventHandler {
+        guard resultLock.try() else { sleep(5); hardExit(1) }
+        if watchdogDemoPgid > 0 {
+            kill(-watchdogDemoPgid, SIGTERM)
+            usleep(300_000)
+            kill(-watchdogDemoPgid, SIGKILL)
+        }
+        if let d = watchdogDemoDir { try? FileManager.default.removeItem(atPath: d) }
+        printLine(jsonObject([("ok", false), ("error", error)]))
+        hardExit(1)
+    }
+    t.resume()
+    watchdogTimer = t
 }
 
 enum Info {
@@ -213,6 +250,7 @@ final class ServerLocator {
         case .success(let p): pid = p
         }
         childPid = pid
+        if demo { watchdogDemoPgid = pid }
         trace("spawned server pid \(pid)")
         let deadline = Date().addingTimeInterval(8)
         var childExit: Int32? = nil
@@ -283,6 +321,7 @@ final class ServerLocator {
         _ = waitpid(childPid, &st, WNOHANG)
         childPid = 0
     }
+    // (watchdogDemoPgid stays set: killing an already-gone group is harmless.)
 }
 
 func makeLocator(demo: Bool, demoDir: String?) -> Result<ServerLocator, LocateFailure> {
@@ -540,6 +579,9 @@ final class MainController: WebHost, NSApplicationDelegate, NSWindowDelegate {
         webView.evaluateJavaScript("window.__csReady === true") { r, _ in
             if (r as? Bool) == true { trace("__csReady"); self.writeTiming(ready: msSince(processT0)); return }
             if Date().timeIntervalSince(since) > 20 { self.writeTiming(ready: nil); return }
+            if env["CS_TRACE"] != nil && msSince(since) % 1000 < 35 {
+                trace("not ready; occlusionVisible=\(self.window.occlusionState.contains(.visible)) level=\(self.window.level.rawValue) alpha=\(self.window.alphaValue) onScreen=\(self.window.isOnActiveSpace)")
+            }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.03) { self.pollReady(since: since) }
         }
     }
@@ -551,6 +593,9 @@ final class MainController: WebHost, NSApplicationDelegate, NSWindowDelegate {
             ("startedAtEpochMs", Int((processT0.timeIntervalSince1970 * 1000).rounded())),
             ("windowShownMs", tWindow), ("serverFoundMs", tServer), ("serverSpawned", spawned),
             ("navStartMs", tNav), ("didFinishMs", tFinish), ("readyMs", ready),
+            // Why a page may never get ready: WebKit pauses a page whose window is not visible
+            // (another Space, covered by other windows). A launch that is not activated can land there.
+            ("windowVisible", window.occlusionState.contains(.visible)), ("onActiveSpace", window.isOnActiveSpace),
         ]) + "\n"
         let fd = open(path, O_WRONLY | O_CREAT | O_APPEND, 0o644)
         if fd >= 0 { _ = line.withCString { write(fd, $0, strlen($0)) }; close(fd) }
@@ -681,6 +726,10 @@ final class SnapshotController: WebHost, NSApplicationDelegate {
     var demoDir: String?
     var loadStart = Date()
     var done = false
+    var finishedLoad = false
+    var visibility = "unknown"
+    var visibilityRetries = 0
+    var activity: NSObjectProtocol?
 
     init(_ o: SnapshotOptions) { self.o = o; super.init(interactive: false) }
 
@@ -696,7 +745,11 @@ final class SnapshotController: WebHost, NSApplicationDelegate {
         window.ignoresMouseEvents = true
         window.hasShadow = false
         window.isExcludedFromWindowsMenu = true
-        window.collectionBehavior = [.transient, .ignoresCycle, .stationary]
+        window.collectionBehavior = [.transient, .ignoresCycle, .stationary, .canJoinAllSpaces, .fullScreenAuxiliary]
+        // Above normal windows: another app's window placed over it makes it occluded, and the
+        // page then turns "hidden" and stops requestAnimationFrame (measured at load ~115, when a
+        // run went visible -> hidden within 2 s). Alpha 0 and no mouse: nothing to see or hit.
+        window.level = .statusBar
         if let ap = o.appearance { window.appearance = NSAppearance(named: ap) }
         let wv = makeWebView(frame: size, persistent: false)
         if let ap = o.appearance { wv.appearance = NSAppearance(named: ap) }
@@ -719,14 +772,16 @@ final class SnapshotController: WebHost, NSApplicationDelegate {
         }
         trace("snapshot window strategy=\(strategy) frame=\(window.frame) visible=\(window.isVisible) occlusionVisible=\(window.occlusionState.contains(.visible))")
 
-        let watchdog = DispatchTime.now() + .milliseconds(o.timeoutMs + 9000)
-        DispatchQueue.main.asyncAfter(deadline: watchdog) { self.fail("timed out (overall)") }
+        // No App Nap or timer throttling for this short, windowless-looking run.
+        activity = ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .latencyCritical],
+                                                         reason: "claude-switch snapshot")
 
         if o.demo {
             let d = NSTemporaryDirectory() + "claude-switch-demo-" + UUID().uuidString
             do { try FileManager.default.createDirectory(atPath: d, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700]) }
             catch { fail("cannot create demo dir: \(error.localizedDescription)") }
             demoDir = d
+            watchdogDemoDir = d
         }
         DispatchQueue.global(qos: .userInitiated).async {
             let r = makeLocator(demo: self.o.demo, demoDir: self.demoDir).flatMap { loc -> Result<Located, LocateFailure> in
@@ -735,6 +790,8 @@ final class SnapshotController: WebHost, NSApplicationDelegate {
             }
             DispatchQueue.main.async { self.located(r) }
         }
+        // Test hook for the watchdog: CS_TEST_BLOCK_MAIN=1 wedges the main thread for good.
+        if env["CS_TEST_BLOCK_MAIN"] == "1" { DispatchQueue.main.async { while true { sleep(60) } } }
     }
 
     func located(_ r: Result<Located, LocateFailure>) {
@@ -746,12 +803,42 @@ final class SnapshotController: WebHost, NSApplicationDelegate {
             trace("loading \(url.absoluteString.components(separatedBy: "?").first!)")
             loadStart = Date()
             webView.load(URLRequest(url: url))
-            poll()
+            // Readiness is waited for after didFinish and the visibility check; this bounds a
+            // load that never finishes.
+            DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(o.timeoutMs)) {
+                if !self.finishedLoad { self.fail("the page did not finish loading within \(self.o.timeoutMs) ms") }
+            }
         }
     }
 
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        guard !finishedLoad else { return }
+        finishedLoad = true
+        checkVisibility()
+    }
+
+    /// The page must see itself visible, or WebKit never runs requestAnimationFrame. When it is
+    /// hidden, order the window front again, up to 3 times 300 ms apart, then wait regardless.
+    func checkVisibility() {
+        guard !done else { return }
+        webView.evaluateJavaScript("document.visibilityState") { r, _ in
+            self.visibility = r as? String ?? "unknown"
+            trace("visibilityState=\(self.visibility) after \(self.visibilityRetries) retries")
+            if self.visibility != "visible" && self.visibilityRetries < 3 {
+                self.visibilityRetries += 1
+                self.window.orderFrontRegardless()
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { self.checkVisibility() }
+                return
+            }
+            self.poll()
+        }
+    }
+
+    var visibilityPairs: [(String, Any?)] { [("visibilityState", visibility), ("visibilityRetries", visibilityRetries)] }
+
     func poll() {
         guard !done else { return }
+        if !window.occlusionState.contains(.visible) { window.orderFrontRegardless() }
         webView.evaluateJavaScript("window.__csReady === true") { r, _ in
             if (r as? Bool) == true {
                 let waited = msSince(self.loadStart)
@@ -760,8 +847,11 @@ final class SnapshotController: WebHost, NSApplicationDelegate {
                 return
             }
             if msSince(self.loadStart) > self.o.timeoutMs {
+                let msg = "window.__csReady was not true within \(self.o.timeoutMs) ms"
+                // Diagnostics get one second; the failure does not depend on them.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1) { self.fail(msg + " (no diagnostics)") }
                 self.webView.evaluateJavaScript("document.readyState + ', visibilityState: ' + document.visibilityState") { s, _ in
-                    self.fail("window.__csReady was not true within \(self.o.timeoutMs) ms (document.readyState: \(s as? String ?? "?"))")
+                    self.fail(msg + " (document.readyState: \(s as? String ?? "?"))")
                 }
                 return
             }
@@ -793,7 +883,7 @@ final class SnapshotController: WebHost, NSApplicationDelegate {
             do { try data.write(to: URL(fileURLWithPath: self.o.png), options: .atomic) }
             catch { self.fail("cannot write \(self.o.png): \(error.localizedDescription)"); return }
             self.cleanup()
-            finish(ok: true, [("path", self.o.png), ("width", pw), ("height", ph), ("waitedMs", waited)])
+            finish(ok: true, [("path", self.o.png), ("width", pw), ("height", ph), ("waitedMs", waited)] + self.visibilityPairs)
         }
     }
 
@@ -808,7 +898,7 @@ final class SnapshotController: WebHost, NSApplicationDelegate {
     func fail(_ msg: String) {
         guard !done else { return }
         cleanup()
-        finish(ok: false, [("error", msg)])
+        finish(ok: false, [("error", msg)] + visibilityPairs)
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
@@ -903,6 +993,7 @@ func resolveDir(_ path: String, protected: [String]) -> Result<String, TrashRefu
 }
 
 func runTrash(_ a: [String]) -> Never {
+    armWatchdog(ms: 30_000, error: "watchdog: trash did not finish")
     guard a.count == 2 else { finish(ok: false, [("error", "usage: --trash <absolute path>")]) }
     let raw = a[1]
     guard raw.hasPrefix("/") else { finish(ok: false, [("error", "refused: not an absolute path")]) }
@@ -1006,6 +1097,7 @@ case "--build-swap":
     runBuildSwap(args)
 case "--snapshot":
     let opts = parseSnapshot(args)
+    armWatchdog(ms: opts.timeoutMs + 10_000, error: "watchdog: snapshot did not finish")
     signal(SIGPIPE, SIG_IGN)
     let app = NSApplication.shared
     app.setActivationPolicy(.accessory)   // no Dock icon; never activated

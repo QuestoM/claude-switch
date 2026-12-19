@@ -90,15 +90,36 @@ function kindLabel(kind, scopeName) {
 
 const USERS_HE = { donna: 'דונה' };
 
+// The feed's stored `state` is the word of its last measurement, history, not
+// a reading of now: only a 401/403 (invalid_login) and an unknown login carry
+// over. Whether a login exists comes from the feed's Keychain fields.
 const STATE_FROM_FEED = {
   ok: 'ok',
   expired: 'expired',
-  no_login: 'no_login',
-  no_keychain: 'no_login',
   invalid_login: 'invalid',
   unreachable: 'ok',
   unknown_login: 'unknown',
 };
+
+/**
+ * A feed login's state now. Definite only when the feed says it read the
+ * Keychain: keychain === true (no access and no refresh token: no_login), or
+ * keychain === false from a feed that explicitly reports keychain_error: null
+ * (a clean not-found). keychain null, missing, or false from an old feed that
+ * cannot tell a failed read from a missing item: unknown.
+ */
+function feedLoginState(l, exp, now) {
+  const own = (k) => Object.prototype.hasOwnProperty.call(l, k);
+  if (l.keychain === true) {
+    if (exp == null && !l.has_refresh) return { state: 'no_login', reason: 'אין כניסה ב-Keychain' };
+    if (exp == null || exp <= now + ACCESS_SLACK_MS) return { state: 'expired', reason: exp ? `הטוקן פג ב-${fmtLocal(exp)}` : 'הטוקן פג' };
+    const st = STATE_FROM_FEED[l.state] || 'ok';
+    return { state: st, reason: st === 'invalid' ? 'שרת השימוש דחה את הטוקן' : st === 'unknown' ? 'COFOUNDER לא מכיר את הכניסה' : null };
+  }
+  if (l.keychain === false && own('keychain_error') && l.keychain_error === null) return { state: 'no_login', reason: 'אין כניסה ב-Keychain' };
+  const why = typeof l.keychain_error === 'string' && l.keychain_error ? ` (${l.keychain_error})` : '';
+  return { state: 'unknown', reason: `COFOUNDER לא הצליח לקרוא את ה-Keychain${why}; לא ידוע אם יש כניסה` };
+}
 
 function planFromTier(tier, sub) {
   const t = String(tier || '');
@@ -257,13 +278,14 @@ function sanitizeCwd(cwd) {
   return String(cwd).replace(/[^a-zA-Z0-9]/g, '-');
 }
 
-/** Last write of a session's transcript under <dir>/projects, or null. */
-function transcriptMtime(d, dir, sessionId, cwd) {
+/** A session's transcript under <dir>/projects: {file, mtimeMs}, or null. */
+function transcriptOf(d, dir, sessionId, cwd) {
   const proj = path.join(dir, 'projects');
   const file = `${sessionId}.jsonl`;
   if (cwd) {
     try {
-      return d.fs.statSync(path.join(proj, sanitizeCwd(cwd), file)).mtimeMs;
+      const f = path.join(proj, sanitizeCwd(cwd), file);
+      return { file: f, mtimeMs: d.fs.statSync(f).mtimeMs };
     } catch (_) {
       /* scan below */
     }
@@ -276,7 +298,8 @@ function transcriptMtime(d, dir, sessionId, cwd) {
   }
   for (const s of subs) {
     try {
-      return d.fs.statSync(path.join(proj, s, file)).mtimeMs;
+      const f = path.join(proj, s, file);
+      return { file: f, mtimeMs: d.fs.statSync(f).mtimeMs };
     } catch (_) {
       /* next */
     }
@@ -284,13 +307,82 @@ function transcriptMtime(d, dir, sessionId, cwd) {
   return null;
 }
 
+/** Last write of a session's transcript under <dir>/projects, or null. */
+function transcriptMtime(d, dir, sessionId, cwd) {
+  const t = transcriptOf(d, dir, sessionId, cwd);
+  return t ? t.mtimeMs : null;
+}
+
+const OWNER_TAIL_BYTES = 256 * 1024;
+const ownerCache = new Map(); // sessionId -> {mtimeMs, file, owner}
+
 /**
- * Fresh status-line samples, each attributed to the login whose config dir
- * runs the reporting session (sessions/<ppid>.json there, same session id).
+ * The account a session belongs to, from its transcript tail: the newest
+ * `session-owner` record's accountUuid. Unknown (null) when there is none,
+ * the file cannot be read, or a `credential_org` attachment names another
+ * organization than that record (the session was continued on another
+ * account through the CLI's chooser; the record keeps the original owner).
+ * Never inferred from which login sits in the session's config dir.
+ */
+function sessionOwner(d, t, sessionId) {
+  const hit = ownerCache.get(sessionId);
+  if (hit && hit.file === t.file && hit.mtimeMs === t.mtimeMs) return hit.owner;
+  let owner = null;
+  try {
+    const fd = d.fs.openSync(t.file, 'r');
+    let text;
+    try {
+      const size = d.fs.fstatSync(fd).size;
+      const len = Math.min(size, OWNER_TAIL_BYTES);
+      const buf = Buffer.alloc(len);
+      let off = 0;
+      while (off < len) {
+        const n = d.fs.readSync(fd, buf, off, len - off, size - len + off);
+        if (n <= 0) break;
+        off += n;
+      }
+      text = buf.slice(0, off).toString('utf8');
+    } finally {
+      d.fs.closeSync(fd);
+    }
+    let rec = null;
+    const orgs = [];
+    for (const line of text.split('\n')) {
+      if (line.includes('"session-owner"')) {
+        try {
+          const o = JSON.parse(line);
+          if (o && o.type === 'session-owner' && isUuid(o.accountUuid)) rec = o;
+        } catch (_) {
+          /* a cut first line */
+        }
+      } else if (line.includes('credential_org')) {
+        try {
+          const o = JSON.parse(line);
+          if (o && o.attachment && o.attachment.type === 'credential_org') orgs.push(o.attachment.organizationUuid || null);
+        } catch (_) {
+          /* skip */
+        }
+      }
+    }
+    if (rec) owner = orgs.some((g) => g && rec.organizationUuid && g !== rec.organizationUuid) ? null : rec.accountUuid;
+  } catch (_) {
+    owner = null;
+  }
+  ownerCache.set(sessionId, { file: t.file, mtimeMs: t.mtimeMs, owner });
+  return owner;
+}
+
+/**
+ * Fresh status-line samples, each attributed to the account that owns the
+ * reporting session: the newest `session-owner` record of its transcript
+ * (SPEC 12.1 item 8: a session keeps reporting the windows of the account it
+ * began on, whatever login sits in its config dir now). A session without
+ * such a record, or whose transcript cannot be read, gives no sample. The
+ * config dir (sessions/<ppid>.json, same session id) only locates the
+ * transcript and names the login in the origin text.
  * A sample's age is that of the session's last transcript write, not of the
  * file: the relay rewrites the file every render with the numbers of the
- * session's last API response. On the shared login a session born before the
- * current activation counts only once its transcript moved after it.
+ * session's last API response.
  *   loginDirs: [{id, dir, key, activatedAt}]
  * -> [{loginId, key, kind, percent, resetsAt, at, sessionId}]
  */
@@ -318,22 +410,20 @@ function attributeSamples(d, loginDirs, now) {
         break;
       }
     }
-    if (!owner || !owner.key) continue;
-    const tAt = transcriptMtime(d, owner.dir, s.session_id, sess.cwd);
-    if (tAt == null) continue;
+    if (!owner) continue;
+    const tr = transcriptOf(d, owner.dir, s.session_id, sess.cwd);
+    if (!tr) continue;
+    const tAt = tr.mtimeMs;
     const at = Math.min(s.ts, tAt);
     if (now - at > SAMPLE_FRESH_MS) continue;
-    if (owner.activatedAt) {
-      const born = typeof sess.startedAt === 'number' ? sess.startedAt : null;
-      const adopted = (born != null && born >= owner.activatedAt - 5000) || tAt >= owner.activatedAt + 2000;
-      if (!adopted) continue;
-    }
+    const accountKey = sessionOwner(d, tr, s.session_id);
+    if (!accountKey) continue;
     for (const [src, kind] of [['five_hour', 'five_hour'], ['seven_day', 'weekly_all']]) {
       const w = s[src];
       if (!w || typeof w.used_percentage !== 'number') continue;
       out.push({
         loginId: owner.id,
-        key: owner.key,
+        key: accountKey,
         kind,
         percent: w.used_percentage,
         resetsAt: typeof w.resets_at === 'number' ? Math.round(w.resets_at * 1000) : null,
@@ -379,7 +469,9 @@ function mergeWindows(readings, now) {
     if (!byKind.has(r.kind)) byKind.set(r.kind, []);
     byKind.get(r.kind).push(w);
   }
-  const tier = (w) => (w.provenance === 'measured' || w.provenance === 'sample' ? 1 : 0);
+  // A fresh measurement keeps the headline over any sample; a sample only
+  // stands in when no measurement of that window is less than 30 minutes old.
+  const tier = (w) => (w.provenance === 'measured' ? 2 : w.provenance === 'sample' ? 1 : 0);
   const out = [];
   for (const list of byKind.values()) {
     list.sort((a, b) => {
@@ -466,6 +558,8 @@ async function build({ now, deps, forPolicy = false }) {
   }
   if (cofAvailable) {
     feed = await d.cofounder.call('accounts', [], { timeoutMs: 15000 });
+    // For the policy a failed feed call is tried once more before it counts.
+    if (forPolicy && (!feed || feed.ok === false || !Array.isArray(feed.logins))) feed = await d.cofounder.call('accounts', [], { timeoutMs: 15000 });
     if (!feed || feed.ok === false || !Array.isArray(feed.logins)) {
       cofError = (feed && feed.error) || 'feed returned no logins';
       feed = null;
@@ -482,14 +576,9 @@ async function build({ now, deps, forPolicy = false }) {
       const isShared = l.name === 'shared' || l.env === false;
       const id = isShared ? 'shared' : `env:${l.name}`;
       const exp = typeof l.token_expires_at === 'number' ? l.token_expires_at : null;
-      let state;
-      let reason = null;
-      if (!l.account && exp == null) state = 'no_login';
-      else if (exp != null && exp <= now + ACCESS_SLACK_MS) state = 'expired';
-      else state = STATE_FROM_FEED[l.state] || 'ok';
-      if (state === 'expired') reason = exp ? `הטוקן פג ב-${fmtLocal(exp)}` : 'הטוקן פג';
-      else if (state === 'no_login') reason = 'אין כניסה ב-Keychain';
-      else if (state === 'invalid') reason = 'שרת השימוש דחה את הטוקן';
+      const fs0 = feedLoginState(l, exp, now);
+      const state = fs0.state;
+      const reason = fs0.reason;
       const def = defs.find((x) => x.id === id) || { dir: l.dir };
       const ident = def.dir ? identityFromDir(d, Object.assign({ kind: isShared ? 'shared' : 'env' }, def)) : null;
       const label = isShared ? l.switch_label || activeId || 'shared' : l.name;
@@ -527,7 +616,18 @@ async function build({ now, deps, forPolicy = false }) {
     }
   }
   const nativeDefs = defs.filter((x) => !feedNames.has(x.name) && !(x.kind === 'shared' && feedNames.has('shared')));
-  const reads = await Promise.all(nativeDefs.map((def) => keychainOauth(def.service, d)));
+  // For the policy a failed Keychain read is tried twice more (after 200 ms and 1 s).
+  const readOnce = (def) => keychainOauth(def.service, d);
+  const readRetrying = async (def) => {
+    let r = await readOnce(def);
+    for (const wait of forPolicy ? [200, 1000] : []) {
+      if (r.found !== null) break;
+      await new Promise((res) => setTimeout(res, wait));
+      r = await readOnce(def);
+    }
+    return r;
+  };
+  const reads = await Promise.all(nativeDefs.map(readRetrying));
   nativeDefs.forEach((def, i) => {
     const kc = reads[i];
     const meta = oauthMeta(kc.oauth);
@@ -877,7 +977,6 @@ async function keychainHolders(d) {
 
 const refreshLockFile = () => path.join(cfg.switchHome, 'vault-refresh.lock');
 const REFRESH_LOCK_STALE_MS = 60 * 1000;
-const WRITER_RE = /claude-switch(\.js)? (run|watch|check|use|switch|add|remove|rm|capture|home)\b/;
 
 function pidAlive(pid) {
   if (!Number.isInteger(pid) || pid <= 0) return false;
@@ -892,7 +991,7 @@ function pidAlive(pid) {
 function defaultPsList(d) {
   return new Promise((resolve, reject) => {
     try {
-      d.execFile('ps', ['-axww', '-o', 'pid=,command='], { timeout: 5000, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 }, (err, stdout) => {
+      d.execFile('ps', ['-axww', '-o', 'pid=,ppid=,command='], { timeout: 5000, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 }, (err, stdout) => {
         if (err || !String(stdout || '').trim()) return reject(err || new Error('empty process list'));
         resolve(String(stdout));
       });
@@ -922,12 +1021,26 @@ async function otherVaultWriter(d) {
     return { error: String((e && e.message) || e || 'ps failed') };
   }
   if (typeof text !== 'string' || !text.trim()) return { error: 'empty process list' };
-  for (const line of text.split('\n')) {
-    const m = line.match(/^\s*(\d+)\s+(.*)$/);
+  // The classification is src/homes.js's (a real node or claude-switch process
+  // running a vault-writing subcommand); this process and its ancestors never count.
+  const { isWriterCommand } = require('../homes');
+  const lines = text.split('\n').filter((l) => l.trim());
+  const withPpid = lines.every((l) => /^\s*\d+\s+\d+\s+\S/.test(l));
+  const rows = [];
+  const parent = new Map();
+  for (const line of lines) {
+    const m = withPpid ? line.match(/^\s*(\d+)\s+(\d+)\s+(.*)$/) : line.match(/^\s*(\d+)\s+(.*)$/);
     if (!m) continue;
     const pid = Number(m[1]);
-    if (pid === process.pid) continue;
-    if (WRITER_RE.test(m[2])) return { pid };
+    rows.push({ pid, cmd: withPpid ? m[3] : m[2] });
+    if (withPpid) parent.set(pid, Number(m[2]));
+  }
+  const mine = new Set([process.pid]);
+  for (let p = parent.get(process.pid); p && p > 1 && !mine.has(p); p = parent.get(p)) mine.add(p);
+  if (process.ppid) mine.add(process.ppid);
+  for (const r of rows) {
+    if (mine.has(r.pid)) continue;
+    if (isWriterCommand(r.cmd)) return { pid: r.pid };
   }
   return null;
 }
@@ -1166,11 +1279,16 @@ function feedLoginName(loginId) {
   return loginId === 'shared' ? 'shared' : loginId.replace(/^env:/, '');
 }
 
-async function measureCofounder(names, { probe, d, env }) {
+async function measureCofounder(names, { probe, d, env, bounded }) {
   const args = names.slice();
   if (probe) args.push('--probe');
   const opts = { timeoutMs: probe ? 150000 : 15000 + 12000 * names.length };
-  if (probe && env) opts.env = env; // only the policy passes one
+  if (probe && env) {
+    // only the policy passes one: then the feed's probe also runs in its own process group
+    opts.env = env;
+    opts.killGroup = true;
+  }
+  if (bounded) opts.killGroup = true; // the policy tick: its own group, killed on timeout or exit
   const res = await d.cofounder.call('measure', args, opts);
   const byName = new Map();
   if (res && Array.isArray(res.results)) for (const r of res.results) if (r && r.login) byName.set(r.login, r);
@@ -1185,7 +1303,7 @@ function timeout(ms, value) {
  * Measure one account (by key, login id, label or email) or "all".
  * -> {results: [MeasureResult]}
  */
-async function measure(target, { allowRefresh = false, probe = false, retryDead = false, now = Date.now(), deps, only, probeEnv: probeEnvOpt = null } = {}) {
+async function measure(target, { allowRefresh = false, probe = false, retryDead = false, now = Date.now(), deps, only, probeEnv: probeEnvOpt = null, bounded = false } = {}) {
   let b;
   try {
     b = await build({ now, deps });
@@ -1277,7 +1395,7 @@ async function measure(target, { allowRefresh = false, probe = false, retryDead 
   let cofP = Promise.resolve([]);
   if (cofJobs.length) {
     const names = [...new Set(cofJobs.map((j) => feedLoginName(j.plan.login)))];
-    cofP = measureCofounder(names, { probe, d, env: probeEnvOpt }).then(({ res, byName }) =>
+    cofP = measureCofounder(names, { probe, d, env: probeEnvOpt, bounded }).then(({ res, byName }) =>
       cofJobs.map(({ acc, plan }) => {
         const name = feedLoginName(plan.login);
         const r = byName.get(name);
@@ -1345,9 +1463,13 @@ async function measure(target, { allowRefresh = false, probe = false, retryDead 
  * Measure every account that can be measured without a refresh or a probe
  * and whose newest measured reading is older than 10 minutes.
  */
-async function autoMeasure({ now = Date.now(), deps, only } = {}) {
-  const data = await collect({ now, deps });
-  const due = data.accounts.filter((a) => {
+/** Keys of the accounts autoMeasure would measure, from collect() data. Pure. */
+function dueForMeasure(data, now, only) {
+  return dueAccounts(data, now, only).map((a) => a.key);
+}
+
+function dueAccounts(data, now, only) {
+  return ((data && data.accounts) || []).filter((a) => {
     if (only && !only.includes(a.key)) return false;
     if (!['cofounder', 'keychain', 'vault'].includes(a.measure.how)) return false;
     const last = a.lastMeasure && a.lastMeasure.state === 'ok' ? a.lastMeasure.at : null;
@@ -1357,6 +1479,11 @@ async function autoMeasure({ now = Date.now(), deps, only } = {}) {
     );
     return !newestMeasured || now - newestMeasured > AUTO_STALE_MS;
   });
+}
+
+async function autoMeasure({ now = Date.now(), deps, only } = {}) {
+  const data = await collect({ now, deps });
+  const due = dueAccounts(data, now, only);
   if (!due.length) return { results: [] };
   return measure('all', { allowRefresh: false, probe: false, now, deps, only: due.map((a) => a.key) });
 }
@@ -1390,8 +1517,54 @@ function probeEnv(kind, dir, base = process.env) {
   return env;
 }
 
+/**
+ * Default probe runner, execFile-shaped (bin, args, opts, cb): its own process
+ * group, no pipes (nothing can hold this process open), and on timeout the
+ * whole group is killed (the CLI spawns helpers of its own).
+ */
+function spawnGroup(bin, args, opts, cb) {
+  let done = false;
+  let child;
+  const finish = (err) => {
+    if (done) return;
+    done = true;
+    clearTimeout(timer);
+    cb(err, '', '');
+  };
+  const killGroup = (sig) => {
+    try {
+      process.kill(-child.pid, sig);
+    } catch (_) {
+      try {
+        child.kill(sig);
+      } catch (_) {
+        /* gone */
+      }
+    }
+  };
+  const timer = setTimeout(() => {
+    killGroup('SIGTERM');
+    setTimeout(() => killGroup('SIGKILL'), 3000).unref();
+    const e = new Error('timed out');
+    e.killed = true;
+    finish(e);
+  }, opts.timeout || PROBE_TIMEOUT_MS);
+  child = childProcess.spawn(bin, args, { cwd: opts.cwd, env: opts.env, detached: true, stdio: 'ignore' });
+  if (child.pid) cofounderMod.liveGroups.add(child.pid);
+  child.on('exit', () => cofounderMod.liveGroups.delete(child.pid));
+  child.on('error', (e) => finish(e));
+  child.on('exit', (code, signal) => {
+    if (code === 0) return finish(null);
+    const e = new Error(`exit ${code}`);
+    e.code = code;
+    e.signal = signal;
+    finish(e);
+  });
+  return child;
+}
+
 function runProbe(kind, dir, deps = {}) {
-  const exec = deps.probeExec || childProcess.execFile;
+  const exec = deps.probeExec || spawnGroup;
   const cwd = path.join(cfg.switchHome, 'probe');
   return new Promise((resolve) => {
     try {
@@ -1443,6 +1616,8 @@ module.exports = {
   autoMeasure,
   probeHome,
   probeEnv,
+  dueForMeasure,
+  sessionOwner,
   PROBE_BIN,
   PROBE_ARGS,
   // exported for tests and the CLI

@@ -136,6 +136,14 @@ function livePicture(now, { officeReset = T(20, 12), gmailHome = false } = {}) {
   };
 }
 const LIVE_CONFIG = { homes: { quds2: { main: false } } };
+const LIVE_VAULT = {
+  activeId: 'office',
+  accounts: [
+    { id: 'office', identity: { accountUuid: UU.office, emailAddress: 'office@example.com' } },
+    { id: 'gmail-max', identity: { accountUuid: UU.gmail, emailAddress: 'gmail@example.com' } },
+    { id: 'charediblog', identity: { accountUuid: UU.chared, emailAddress: 'chared@example.com' } },
+  ],
+};
 
 function fakeAccounts(getData, rec = {}) {
   rec.measure = rec.measure || [];
@@ -147,7 +155,14 @@ function fakeAccounts(getData, rec = {}) {
       rec.autoMeasure++;
       return { results: [] };
     },
+    dueForMeasure: () => (rec.due !== undefined ? rec.due : ['due-key']),
     measure: async (target, opts) => {
+      if (target === 'all') {
+        rec.autoMeasure++;
+        rec.measureAllOpts = opts;
+        if (rec.hangMeasure) return new Promise(() => {});
+        return { results: (opts.only || []).map((key) => ({ key, state: 'ok' })) };
+      }
       rec.measure.push({ target, probe: !!(opts && opts.probe), probeEnv: opts && opts.probeEnv });
       return { results: [{ state: 'ok', stateReason: null }] };
     },
@@ -159,7 +174,7 @@ function fakeAccounts(getData, rec = {}) {
 }
 
 function cleanState() {
-  for (const f of ['route.json', 'policy-state.json', 'policy.lock', 'switch.log']) fs.rmSync(path.join(stateDir, f), { force: true });
+  for (const f of ['route.json', 'policy-state.json', 'policy.lock', 'switch.log', 'policy.log', 'login-facts.json', 'policy-health.json', 'usage']) fs.rmSync(path.join(stateDir, f), { force: true, recursive: true });
 }
 function tickDeps(data, extra = {}) {
   const rec = {};
@@ -169,6 +184,7 @@ function tickDeps(data, extra = {}) {
       accounts: fakeAccounts(typeof data === 'function' ? data : () => data, rec),
       config: LIVE_CONFIG,
       home: fakeHome,
+      vaultSnapshot: LIVE_VAULT,
       liveHomes: new Set(),
       env: { HOME: '/Users/u', PATH: '/x', ANTHROPIC_API_KEY: 'k', CLAUDE_CODE_OAUTH_TOKEN: 't', HERDR_PANE_ID: 'p' },
       log: (l) => logs.push(l),
@@ -273,7 +289,7 @@ test('an unknown or stale measurement is never selected, even alone and even at 
   assert.strictEqual(cand(stale, 'a').weekly, null);
   const none = policy.decide({ now: NOW, homes: [home('a', { loginState: 'expired' })] });
   assert.strictEqual(none.main, null);
-  assert.strictEqual(cand(none, 'a').main.reasonText, 'לא נמדד: הטוקן פג');
+  assert(/^לא נמדד ב-30 הדקות האחרונות \(אין קריאה מדודה; הטוקן פג/.test(cand(none, 'a').main.reasonText), cand(none, 'a').main.reasonText);
   const fresh = policy.decide({ now: NOW, homes: [home('a', { weekly: rd(0, NOW + 1 * D, NOW - 29 * MIN) })] });
   assert.strictEqual(fresh.main.home, 'a', 'a 29-minute-old reading still counts');
   const noReset = policy.decide({ now: NOW, homes: [home('a', { weekly: rd(0, NOW - 1, NOW - 2 * MIN) })] });
@@ -315,7 +331,7 @@ test('stay only on a live login: a dead previous main gives way to the shared ho
 test('a failed measurement (state unreachable) is unknown', async () => {
   const r = policy.decide({ now: NOW, homes: [home('a', { measure: { state: 'unreachable', at: NOW - MIN } })] });
   assert.strictEqual(r.main, null);
-  assert.strictEqual(cand(r, 'a').main.reasonText, 'לא נמדד: שרת השימוש לא נגיש');
+  assert.strictEqual(cand(r, 'a').main.reasonText, 'לא נמדד ב-30 הדקות האחרונות (אין קריאה מדודה; המדידה האחרונה: שרת השימוש לא נגיש)');
   // through the inputs: the only reading is 40 minutes old and the last measurement failed
   const data = {
     accounts: [acct({ key: UU.zed, email: 'z@example.com', logins: [{ id: 'env:zed', kind: 'env' }], readings: [W('weekly_all', 0, NOW + D, NOW - 40 * MIN, 'cofounder:zed')], lastMeasure: { at: NOW - MIN, state: 'unreachable', via: 'cofounder:zed' } })],
@@ -324,11 +340,11 @@ test('a failed measurement (state unreachable) is unknown', async () => {
   assert.strictEqual(ins.homes[0].weekly, null);
   const r2 = policy.decide({ now: NOW, homes: ins.homes });
   assert.strictEqual(r2.main, null);
-  assert.strictEqual(cand(r2, 'zed').main.reasonText, 'לא נמדד: שרת השימוש לא נגיש');
-  // a Keychain read that failed makes the home unknown for this tick
-  const r3 = policy.decide({ now: NOW, homes: [home('a', { loginState: 'unknown', weekly: rd(0, NOW + D) })] });
+  assert.strictEqual(cand(r2, 'zed').main.reasonText, 'לא נמדד ב-30 הדקות האחרונות (קריאה אחרונה לפני 40 דקות; המדידה האחרונה: שרת השימוש לא נגיש)');
+  // a measurement that came back 401/403 is definite: the login is dead
+  const r3 = policy.decide({ now: NOW, homes: [home('a', { weekly: rd(0, NOW + D, NOW - 5 * MIN), measure: { state: 'invalid', at: NOW - MIN } })] });
   assert.strictEqual(r3.main, null);
-  assert.strictEqual(cand(r3, 'a').main.reasonText, 'לא נמדד: קריאת ה-Keychain נכשלה');
+  assert.strictEqual(cand(r3, 'a').main.reason, 'login_dead');
 });
 
 test('a 5-hour window at 100% excludes the account until that reset, and it returns afterwards without being called exhausted', () => {
@@ -376,7 +392,7 @@ test('role main:false is never main but can be the Fable route', () => {
   });
   assert.strictEqual(r.main.home, 'a');
   assert.strictEqual(cand(r, 'q2').main.reason, 'role');
-  assert.strictEqual(cand(r, 'q2').main.reasonText, 'מחוץ לסבב הכללי');
+  assert.strictEqual(cand(r, 'q2').main.reasonText, 'מחוץ לסבב הכללי; משתתף רק כיעד לעבודה שצריכה Fable');
   assert.strictEqual(r.fable.home, 'q2');
   const only = policy.decide({ now: NOW, homes: [home('q2', { roles: { main: false, fable: true }, weekly: rd(26, NOW + 1 * H), fableWindow: rd(36, NOW + 1 * H) })] });
   assert.strictEqual(only.main, null, 'never main, even alone');
@@ -472,12 +488,12 @@ test('no usable account: stay on the previous main with stayed and an alert; the
     ],
   });
   const calls = [];
-  const execFile = (bin, args, opts, cb) => {
-    calls.push([bin].concat(args));
-    setImmediate(() => cb(null, '', ''));
-    return { stdin: { end() {} } };
+  const spawnAlert = (argv, text) => {
+    calls.push(argv.concat([text]));
+    return { started: true };
   };
-  const { deps, logs } = tickDeps(data, { execFile, config: { policy: { alertCommand: ['/usr/bin/true', '--desk'] } } });
+  cleanState();
+  const { deps, logs } = tickDeps(data, { spawnAlert, config: { policy: { alertCommand: ['/usr/bin/true', '--desk'] } } });
   const t1 = await tickMod.tick({ now: at0, deps });
   assert.strictEqual(t1.route.main.home, 'zed');
   assert.strictEqual(calls.length, 0);
@@ -516,12 +532,13 @@ test('no usable account: stay on the previous main with stayed and an alert; the
 // --- inputs ---------------------------------------------------------------------------------------
 
 test('inputs: homes from shared and env logins, measured readings of their own account only, roles from config', async () => {
+  cleanState();
   const data = livePicture(NOW);
   // a reading another account's login took must not count for this account
   data.accounts[1].measured.push({ kind: 'five_hour', percent: 100, resetsAt: NOW + H, at: NOW - MIN, via: 'cofounder:quds2' });
   // a merged window that is a sample never counts (only `measured` is read)
   data.accounts[0].windows = [{ kind: 'weekly_all', percent: 92, resetsAt: NOW + D, provenance: 'sample', at: NOW - MIN, expired: false }];
-  const ins = await tickMod.inputs({ now: NOW, deps: { data, config: LIVE_CONFIG, home: fakeHome } });
+  const ins = await tickMod.inputs({ now: NOW, deps: { data, config: LIVE_CONFIG, home: fakeHome, vaultSnapshot: LIVE_VAULT } });
   assert.deepStrictEqual(ins.homes.map((h) => h.home), ['netanel2', 'quds1', 'quds2', 'shared']);
   const sh = ins.homes.find((h) => h.home === 'shared');
   assert.strictEqual(sh.dir, null);
@@ -539,7 +556,7 @@ test('inputs: homes from shared and env logins, measured readings of their own a
 
 test('parked vault accounts are listed and never chosen', async () => {
   const data = livePicture(NOW);
-  const ins = await tickMod.inputs({ now: NOW, deps: { data, config: LIVE_CONFIG, home: fakeHome } });
+  const ins = await tickMod.inputs({ now: NOW, deps: { data, config: LIVE_CONFIG, home: fakeHome, vaultSnapshot: LIVE_VAULT } });
   assert.deepStrictEqual(ins.parked.map((p) => p.vaultId), ['charediblog', 'gmail-max']);
   assert(ins.parked.every((p) => /אין לו בית/.test(p.why)));
   assert(!ins.parked.some((p) => p.vaultId === 'office'), 'the active shared vault entry is the shared home, not parked');
@@ -550,7 +567,7 @@ test('parked vault accounts are listed and never chosen', async () => {
 });
 
 test("today's live picture: main and Fable are shared(office); at 20.12 12:01 main is quds1, gmail-max once it has a home", async () => {
-  const ins = await tickMod.inputs({ now: NOW, deps: { data: livePicture(NOW), config: LIVE_CONFIG, home: fakeHome } });
+  const ins = await tickMod.inputs({ now: NOW, deps: { data: livePicture(NOW), config: LIVE_CONFIG, home: fakeHome, vaultSnapshot: LIVE_VAULT } });
   const r = policy.decide({ now: NOW, homes: ins.homes, parked: ins.parked });
   assert.strictEqual(r.main.home, 'shared');
   assert.strictEqual(r.main.email, 'office@example.com');
@@ -560,14 +577,14 @@ test("today's live picture: main and Fable are shared(office); at 20.12 12:01 ma
   assert.strictEqual(cand(r, 'quds2').main.reason, 'role');
 
   const t = T(20, 12, 1);
-  const ins2 = await tickMod.inputs({ now: t, deps: { data: livePicture(t, { officeReset: T(27, 12) }), config: LIVE_CONFIG, home: fakeHome } });
+  const ins2 = await tickMod.inputs({ now: t, deps: { data: livePicture(t, { officeReset: T(27, 12) }), config: LIVE_CONFIG, home: fakeHome, vaultSnapshot: LIVE_VAULT } });
   const r2 = Object.assign(policy.decide({ now: t, homes: ins2.homes, parked: ins2.parked, prev: Object.assign({ tickAt: NOW }, r) }), { tickAt: t });
   assert.strictEqual(r2.main.home, 'quds1');
   assert.strictEqual(r2.fable.home, 'quds1');
   assert(r2.parked.some((p) => p.vaultId === 'gmail-max'), 'gmail-max still parked');
   assert(/main shared\(office@example.com\) -> quds1 \| rule soonest-reset/.test(policy.logLine(r, r2)));
 
-  const ins3 = await tickMod.inputs({ now: t, deps: { data: livePicture(t, { officeReset: T(27, 12), gmailHome: true }), config: LIVE_CONFIG, home: fakeHome } });
+  const ins3 = await tickMod.inputs({ now: t, deps: { data: livePicture(t, { officeReset: T(27, 12), gmailHome: true }), config: LIVE_CONFIG, home: fakeHome, vaultSnapshot: LIVE_VAULT } });
   const r3 = policy.decide({ now: t, homes: ins3.homes, parked: ins3.parked });
   assert.strictEqual(r3.main.home, 'gmail-max');
   assert.strictEqual(r3.main.weekly.resetsAt, T(21, 21));
@@ -595,12 +612,15 @@ test('the tick lock: a held lock makes the second tick exit quietly; a stale or 
   assert(r.skipped && /lock/.test(r.skipped), JSON.stringify(r));
   assert.strictEqual(rec.autoMeasure, 0, 'nothing measured under a held lock');
   assert(!fs.existsSync(tickMod.routeFile()));
-  fs.writeFileSync(tickMod.lockFile(), JSON.stringify({ pid: process.ppid, at: Date.now() - 6 * MIN }));
+  fs.writeFileSync(tickMod.lockFile(), JSON.stringify({ pid: process.ppid, at: Date.now() - 5 * MIN }));
   const held = await tickMod.tick({ now: NOW, deps });
-  assert(held.skipped, 'a live pid holds it at 6 minutes (a probe can take 2)');
-  fs.writeFileSync(tickMod.lockFile(), JSON.stringify({ pid: process.ppid, at: Date.now() - 16 * MIN }));
+  assert(held.skipped, 'a live pid holds it at 5 minutes (90 s + a 150 s probe fit)');
+  assert(/pid \d+, held 30\d s/.test(held.skipped), 'the skip line names the holder and its age: ' + held.skipped);
+  assert(/skipped=another tick holds the lock/.test(held.line), 'and it is the tick line');
+  fs.writeFileSync(tickMod.lockFile(), JSON.stringify({ pid: process.ppid, at: Date.now() - 6 * MIN - 1000 }));
   const r2 = await tickMod.tick({ now: NOW, deps });
-  assert.strictEqual(r2.skipped, null, 'stale after 15 minutes');
+  assert.strictEqual(r2.skipped, null, 'stale after 6 minutes with a live pid');
+  assert.strictEqual(tickMod.LOCK_STALE_MS, 6 * MIN);
   assert(!fs.existsSync(tickMod.lockFile()), 'released');
   fs.writeFileSync(tickMod.lockFile(), JSON.stringify({ pid: 999999, at: Date.now() }));
   const r3 = await tickMod.tick({ now: NOW, deps: Object.assign({}, deps, { pidAlive: () => false }) });
@@ -677,7 +697,7 @@ test('a dry run is read only: no measurement, probe, file, log or alert; --measu
   cleanState();
   const calls = [];
   const { deps, rec, logs } = tickDeps(probeWorld(NOW), {
-    execFile: (...a) => calls.push(a),
+    spawnAlert: (...a) => calls.push(a),
     config: { policy: { alertCommand: ['/usr/bin/true'] } },
   });
   const r = await tickMod.tick({ now: NOW, dryRun: true, deps });
@@ -695,7 +715,7 @@ test('a dry run is read only: no measurement, probe, file, log or alert; --measu
   assert.strictEqual(rec.autoMeasure, 1, '--measure measures');
   assert.strictEqual(m.wrote, false);
   assert(!fs.existsSync(tickMod.routeFile()));
-  const none = tickDeps({ accounts: [] }, { execFile: (...a) => calls.push(a), config: { policy: { alertCommand: ['/usr/bin/true'] } } });
+  const none = tickDeps(livePicture(NOW - 2 * H), { spawnAlert: (...a) => calls.push(a), config: { policy: { alertCommand: ['/usr/bin/true'] } } });
   const r2 = await tickMod.tick({ now: NOW, dryRun: true, deps: none.deps });
   assert(r2.route.alert, 'alert computed');
   assert.strictEqual(calls.length, 0, 'but not run');
@@ -814,6 +834,470 @@ test('a tick writes route.json atomically with tickAt and appends the log line o
   cleanState();
 });
 
+// --- bounded tick ------------------------------------------------------------------------------------
+
+test('a measure that never resolves does not stop the route being written within the deadline', async () => {
+  cleanState();
+  const { deps, rec, logs } = tickDeps(livePicture(NOW), { config: Object.assign({}, LIVE_CONFIG, { policy: { tickDeadlineMs: 1200 } }), policyLog: () => {} });
+  rec.hangMeasure = true;
+  const t0 = Date.now();
+  const r = await tickMod.tick({ now: NOW, deps });
+  const ms = Date.now() - t0;
+  assert(ms < 3000, `bounded: ${ms} ms`);
+  assert.strictEqual(r.wrote, true, 'route written');
+  assert.strictEqual(JSON.parse(fs.readFileSync(tickMod.routeFile(), 'utf8')).main.home, 'shared', 'from what is known');
+  assert.deepStrictEqual(r.timedOut, ['measure:due-key'], 'the stage is named');
+  assert(logs.some((l) => /timed out: measure:due-key/.test(l)), logs.join('\n'));
+  assert(rec.measureAllOpts.bounded === true && rec.measureAllOpts.deps.measureTimeoutMs === 13000, 'each login under 15 s, in its own killable group');
+  cleanState();
+});
+
+test('a collect that never resolves leaves route.json as it was and says so', async () => {
+  cleanState();
+  fs.mkdirSync(stateDir, { recursive: true });
+  const old = { v: 1, tickAt: NOW - 10 * MIN, decidedAt: NOW - H, main: { home: 'shared', dir: null }, fable: null };
+  fs.writeFileSync(tickMod.routeFile(), JSON.stringify(old));
+  const logs = [];
+  const deps = { accounts: { collect: () => new Promise(() => {}), dueForMeasure: () => [], measure: async () => ({ results: [] }) }, config: { policy: { tickDeadlineMs: 300 } }, liveHomes: new Set(), log: (l) => logs.push(l), policyLog: () => {} };
+  const r = await tickMod.tick({ now: NOW, deps });
+  assert.strictEqual(r.noData, true);
+  assert.deepStrictEqual(r.timedOut, ['collect1']);
+  assert.deepStrictEqual(JSON.parse(fs.readFileSync(tickMod.routeFile(), 'utf8')), old, 'untouched: it ages, consumers fall back after 20 min');
+  assert(logs.some((l) => /gathering failed \(collect1: timed out\); route.json left as it was/.test(l)), logs.join('\n'));
+  cleanState();
+});
+
+test('one line per tick in policy.log: time, total, stages, measured, timeouts, main and fable', async () => {
+  cleanState();
+  const { deps } = tickDeps(livePicture(NOW));
+  delete deps.policyLog;
+  const r = await tickMod.tick({ now: NOW, deps });
+  const text = fs.readFileSync(tickMod.policyLogFile(), 'utf8');
+  const lines = text.trim().split('\n');
+  assert.strictEqual(lines.length, 1);
+  const l = lines[0];
+  assert.strictEqual(l, r.line);
+  assert(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z policy tick \| total=\d+ms \| lock=\d+ collect1=\d+ measure=\d+ collect2=\d+ decide=\d+ write=\d+ probe=- \| gather=ok \| measured=1 \| timedOut=none \| main=shared \| fable=shared$/.test(l), l);
+  const dry = await tickMod.tick({ now: NOW, dryRun: true, deps });
+  assert(/\(dry run\)/.test(dry.line));
+  assert.strictEqual(fs.readFileSync(tickMod.policyLogFile(), 'utf8').trim().split('\n').length, 1, 'a dry run writes no line');
+  cleanState();
+  fs.rmSync(tickMod.policyLogFile(), { force: true });
+});
+
+test('policy.log past 2 MB keeps its last 500 KB, in place', () => {
+  const f = path.join(tmp, 'plog.log');
+  const big = Buffer.alloc(2 * 1024 * 1024 + 10, 'a');
+  big.write('THE-END', big.length - 7);
+  fs.writeFileSync(f, big);
+  const ino = fs.statSync(f).ino;
+  tickMod.policyLog('new line', { file: f });
+  const after = fs.readFileSync(f, 'utf8');
+  assert.strictEqual(after.length, 500 * 1024 + 'new line\n'.length);
+  assert(after.endsWith('THE-ENDnew line\n'));
+  assert.strictEqual(fs.statSync(f).ino, ino, 'same file');
+  tickMod.policyLog('second', { file: f });
+  assert(fs.readFileSync(f, 'utf8').endsWith('new line\nsecond\n'), 'under the limit: appended only');
+  fs.symlinkSync(f, path.join(tmp, 'plog-link'));
+  assert.throws(() => tickMod.truncateTail(path.join(tmp, 'plog-link'), 10), 'never through a symlink');
+});
+
+test('the tick CLI exits when its work is done (spawned, temp state dir, fake security)', () => {
+  const { spawnSync } = require('child_process');
+  const sd = path.join(tmp, 'cli-state');
+  const hd = path.join(tmp, 'cli-home');
+  const bin = path.join(tmp, 'cli-bin');
+  fs.mkdirSync(sd, { recursive: true });
+  fs.mkdirSync(path.join(hd, '.claude'), { recursive: true });
+  fs.mkdirSync(bin, { recursive: true });
+  fs.writeFileSync(path.join(bin, 'security'), '#!/bin/sh\nexit 44\n', { mode: 0o755 });
+  fs.writeFileSync(path.join(bin, 'ps'), '#!/bin/sh\necho "  1 /sbin/launchd"\n', { mode: 0o755 });
+  fs.writeFileSync(path.join(sd, 'config.json'), JSON.stringify({ cofounderDir: path.join(tmp, 'no-cofounder') }));
+  const env = { PATH: bin, HOME: hd, CLAUDE_SWITCH_DIR: sd, USER: process.env.USER || 'u' };
+  const t0 = Date.now();
+  const r = spawnSync(process.execPath, [path.resolve(__dirname, '..', 'bin', 'claude-switch.js'), 'policy', 'tick', '--dry-run', '--json'], { env, encoding: 'utf8', timeout: 10000 });
+  const ms = Date.now() - t0;
+  assert.strictEqual(r.status, 0, `exit 0: ${r.status} ${r.signal} ${r.stderr}`);
+  assert(ms < 5000, `ended in ${ms} ms`);
+  const j = JSON.parse(r.stdout);
+  assert.strictEqual(j.dryRun, true);
+  assert(!fs.existsSync(path.join(sd, 'route.json')), 'dry run wrote no route');
+});
+
+// --- 01:16: failing to look is not a finding ---------------------------------------------------------
+
+const readRouteRaw = () => fs.readFileSync(tickMod.routeFile(), 'utf8');
+
+test('the 01:16 scene: collect returns nothing while the store holds five accounts measured within 10 minutes -> the route is unchanged and still names office', async () => {
+  cleanState();
+  const good = tickDeps(livePicture(NOW));
+  const r1 = await tickMod.tick({ now: NOW, deps: good.deps });
+  assert.strictEqual(r1.route.main.email, 'office@example.com');
+  const before = readRouteRaw();
+  const calls = [];
+  const bad = tickDeps({ accounts: [], cofounder: { available: true, error: 'timed out' } }, { spawnAlert: (...a) => calls.push(a), config: Object.assign({}, LIVE_CONFIG, { policy: { alertCommand: ['/usr/bin/true'] } }) });
+  const r2 = await tickMod.tick({ now: NOW + 5 * MIN, deps: bad.deps });
+  assert.strictEqual(r2.gathered, false);
+  assert.strictEqual(readRouteRaw(), before, 'route.json byte for byte as it was');
+  assert.strictEqual(JSON.parse(before).main.email, 'office@example.com');
+  assert.strictEqual(calls.length, 0, 'no alert');
+  assert(/gather=failed/.test(r2.line));
+  // and the store plus the cache still give the same answer to the panel
+  const pv = tickMod.preview({ now: NOW + 5 * MIN, deps: { config: LIVE_CONFIG, vaultSnapshot: LIVE_VAULT } });
+  assert.strictEqual(pv.main.home, 'shared');
+  assert.strictEqual(pv.main.email, 'office@example.com');
+  assert(typeof pv.computedAt === 'number');
+  cleanState();
+});
+
+test('a failed gathering leaves the route untouched and raises no alert', async () => {
+  cleanState();
+  fs.mkdirSync(stateDir, { recursive: true });
+  const old = { v: 1, tickAt: NOW - 5 * MIN, decidedAt: NOW - H, main: { home: 'shared', dir: null, email: 'office@example.com' }, fable: null, alert: null, stayed: false, candidates: [] };
+  fs.writeFileSync(tickMod.routeFile(), JSON.stringify(old));
+  const before = readRouteRaw();
+  for (const data of [{ accounts: [] }, { accounts: [acct({ key: UU.gmail, email: 'g@example.com', logins: [{ id: 'vault:gmail-max', kind: 'vault' }] })] }]) {
+    const calls = [];
+    const { deps, logs } = tickDeps(data, { spawnAlert: (...a) => calls.push(a), config: { policy: { alertCommand: ['/usr/bin/true'] } } });
+    const r = await tickMod.tick({ now: NOW, deps });
+    assert.strictEqual(r.gathered, false, 'no home logins returned: a failed gathering');
+    assert.strictEqual(readRouteRaw(), before);
+    assert.strictEqual(calls.length, 0);
+    assert(logs.some((l) => /gathering failed/.test(l)));
+  }
+  const thrown = tickDeps(null, {});
+  thrown.deps.accounts.collect = async () => {
+    throw new Error('feed exploded');
+  };
+  const r = await tickMod.tick({ now: NOW, deps: thrown.deps });
+  assert.strictEqual(r.gathered, false);
+  assert.strictEqual(readRouteRaw(), before);
+  const h = JSON.parse(fs.readFileSync(tickMod.healthFile(), 'utf8'));
+  assert.strictEqual(h.consecutiveFailures, 3);
+  assert.deepStrictEqual([h.lastError.stage, h.lastError.text], ['collect1', 'feed exploded']);
+  assert.strictEqual(h.lastOkAt, null);
+  assert.strictEqual(h.nextTryAt, NOW + 5 * MIN);
+  cleanState();
+});
+
+test('a single failed Keychain read does not zero the candidate list', async () => {
+  cleanState();
+  const ok1 = tickDeps(livePicture(NOW));
+  await tickMod.tick({ now: NOW, deps: ok1.deps });
+  const t = NOW + 5 * MIN;
+  const pic = livePicture(t);
+  pic.accounts[0].logins[0].state = 'unknown'; // this tick's shared read failed
+  pic.accounts[0].logins[0].stateReason = 'security timed out';
+  const r = await tickMod.tick({ now: t, deps: tickDeps(pic).deps });
+  assert.strictEqual(r.gathered, true);
+  assert.strictEqual(r.route.main.home, 'shared', 'still main on its fresh measurement');
+  assert(cand(r.route, 'shared').main.eligible);
+  assert.strictEqual(cand(r.route, 'shared').loginState, 'ok', 'the cached state, never an invented one');
+  assert.strictEqual(r.route.candidates.filter((c) => c.main.eligible).length, 2);
+  assert.strictEqual(r.route.alert, null);
+  // a home that was never read and has no fresh reading says what is true
+  const r2 = policy.decide({ now: t, homes: [home('x', { loginState: 'unknown', lastWeekly: rd(5, t + D, t - 41 * MIN), readError: { at: T(20, 1, 16), what: 'security timed out' }, retryAt: T(20, 1, 18) })] });
+  assert.strictEqual(cand(r2, 'x').main.reasonText, 'לא נמדד ב-30 הדקות האחרונות (קריאה אחרונה לפני 41 דקות; הקריאה מה-Keychain נכשלה ב-01:16, ניסיון הבא 01:18)');
+  assert(!r2.candidates.some((c) => c.main.reasonText === 'לא נמדד: קריאת ה-Keychain נכשלה'));
+  cleanState();
+});
+
+/** A real accounts.collect over a fake home: shared (UU.office) and env zed, readings in the store. */
+function storeWorld(now, { failShared = () => false, calls = { kc: 0 } } = {}) {
+  const h = path.join(tmp, 'storehome');
+  fs.mkdirSync(path.join(h, '.claude', 'sessions'), { recursive: true });
+  fs.mkdirSync(path.join(h, '.claude-envs', 'zed', 'sessions'), { recursive: true });
+  const zdir = path.join(h, '.claude-envs', 'zed');
+  const svcZ = accounts.envService(zdir);
+  const blob = (uuid) => JSON.stringify({ claudeAiOauth: { accessToken: 'sk-ant-oat01-X' + uuid.slice(0, 4), refreshToken: 'sk-ant-ort01-Y', expiresAt: now + 6 * H, refreshTokenExpiresAt: now + 20 * D, accountUuid: uuid } });
+  const deps = {
+    home: h,
+    vault: { load: () => ({ accounts: [] }), readActiveId: () => null },
+    cofounder: { available: () => false, call: async () => ({ ok: false }) },
+    keychainRead: async (svc) => {
+      if (svc === 'Claude Code-credentials') {
+        calls.kc++;
+        if (failShared()) throw new Error('security timed out');
+        return blob(UU.office);
+      }
+      if (svc === svcZ) return blob(UU.zed);
+      return null;
+    },
+    fetch: async () => ({ status: 500, json: async () => ({}) }),
+    fetchProfile: async () => null,
+  };
+  const ud = path.join(stateDir, 'usage');
+  fs.mkdirSync(ud, { recursive: true });
+  const put = (key, email, list) => fs.writeFileSync(path.join(ud, `${key}.json`), JSON.stringify({ key, email, updatedAt: now - 2 * MIN, readings: list, lastMeasure: { at: now - 2 * MIN, state: 'ok', via: 'x' } }));
+  put(UU.office, 'office@example.com', [W('weekly_all', 1.2, T(20, 12), now - 2 * MIN, 'shared (Keychain)'), W('weekly_scoped:fable', 0.9, T(20, 12), now - 2 * MIN, 'shared (Keychain)')]);
+  put(UU.zed, 'z@example.com', [W('weekly_all', 30, T(24, 23), now - 3 * MIN, 'env:zed (Keychain)'), W('weekly_scoped:fable', 10, T(24, 23), now - 3 * MIN, 'env:zed (Keychain)')]);
+  return { deps, h, calls };
+}
+
+test('a timed-out read is retried, then backs off, and the home stays eligible on its fresh measurement', async () => {
+  cleanState();
+  let fail = false;
+  const w = storeWorld(NOW, { failShared: () => fail });
+  const tdeps = { accountsDeps: w.deps, home: w.h, config: {}, vaultSnapshot: { accounts: [], activeId: null }, liveHomes: new Set(), log: () => {}, policyLog: () => {} };
+  const r1 = await tickMod.tick({ now: NOW, deps: tdeps });
+  assert.strictEqual(r1.route.main.home, 'shared');
+  fail = true;
+  w.calls.kc = 0;
+  const r2 = await tickMod.tick({ now: NOW + MIN, deps: tdeps });
+  assert.strictEqual(w.calls.kc, 3, 'retried twice before it counts as failed');
+  assert.strictEqual(r2.route.main.home, 'shared', 'eligible on its fresh measurement');
+  assert(cand(r2.route, 'shared').main.eligible);
+  let h = JSON.parse(fs.readFileSync(tickMod.healthFile(), 'utf8'));
+  assert.strictEqual(h.perHome.shared.retryAt, NOW + MIN + 30 * 1000, 'first backoff 30 s');
+  assert.strictEqual(h.perHome.shared.lastReadOkAt, NOW);
+  assert.strictEqual(h.perHome.shared.lastReadError.what.includes('security timed out'), true);
+  assert.strictEqual(h.perHome.zed.lastReadError, null);
+  await tickMod.tick({ now: NOW + 2 * MIN, deps: tdeps });
+  h = JSON.parse(fs.readFileSync(tickMod.healthFile(), 'utf8'));
+  assert.strictEqual(h.perHome.shared.retryAt, NOW + 2 * MIN + 60 * 1000, 'then 1 min');
+  await tickMod.tick({ now: NOW + 3 * MIN, deps: tdeps });
+  await tickMod.tick({ now: NOW + 4 * MIN, deps: tdeps });
+  h = JSON.parse(fs.readFileSync(tickMod.healthFile(), 'utf8'));
+  assert.strictEqual(h.perHome.shared.retryAt, NOW + 4 * MIN + 5 * MIN, 'then 2 min, then 5 min');
+  assert.strictEqual(JSON.parse(fs.readFileSync(tickMod.factsFile(), 'utf8')).homes.shared.loginState, 'ok', 'the cache keeps the last read that succeeded');
+  fail = false;
+  await tickMod.tick({ now: NOW + 5 * MIN, deps: tdeps });
+  h = JSON.parse(fs.readFileSync(tickMod.healthFile(), 'utf8'));
+  assert.deepStrictEqual([h.perHome.shared.lastReadError, h.perHome.shared.retryAt], [null, null], 'cleared by a good read');
+  cleanState();
+});
+
+test('policy and cards given the same store never disagree', async () => {
+  cleanState();
+  const w = storeWorld(NOW);
+  const tdeps = { accountsDeps: w.deps, home: w.h, config: {}, vaultSnapshot: { accounts: [], activeId: null }, liveHomes: new Set(), log: () => {}, policyLog: () => {} };
+  const r = await tickMod.tick({ now: NOW, deps: tdeps });
+  const cards = await accounts.collect({ now: NOW, deps: w.deps });
+  const pv = tickMod.preview({ now: NOW, deps: { config: {}, vaultSnapshot: { accounts: [], activeId: null } } });
+  for (const c of pv.candidates) {
+    const card = cards.accounts.find((a) => a.key === c.accountKey);
+    assert(card, `a card for ${c.home}`);
+    const cw = card.windows.find((x) => x.kind === 'weekly_all');
+    const cf = card.windows.find((x) => x.kind === 'weekly_scoped:fable');
+    assert.strictEqual(cw.percent, c.weekly.percent, `${c.home} weekly`);
+    assert.strictEqual(cw.provenance, 'measured');
+    assert.strictEqual(cf.percent, c.fableWindow.percent, `${c.home} Fable`);
+    const login = card.logins.find((l) => l.id === (c.home === 'shared' ? 'shared' : `env:${c.home}`));
+    assert.strictEqual(login.state, c.loginState, `${c.home} login state`);
+  }
+  assert.deepStrictEqual([pv.main.home, pv.fable.home], [r.route.main.home, r.route.fable.home]);
+  assert.deepStrictEqual([pv.main.home, pv.fable.home], ['shared', 'shared']);
+  cleanState();
+});
+
+test('Fable candidates come from measured Fable windows, and a main:false home is a Fable destination', async () => {
+  cleanState();
+  const at = NOW - 2 * MIN;
+  const pic = (officeFable) => ({
+    accounts: [
+      acct({ key: UU.office, email: 'office@example.com', logins: [{ id: 'shared', kind: 'shared' }], readings: [W('weekly_all', 1.2, T(20, 12), at, 'cofounder:shared'), W('weekly_scoped:fable', officeFable, T(20, 12), at, 'cofounder:shared')] }),
+      acct({ key: UU.quds1, email: 'quds1@example.com', logins: [{ id: 'env:quds1', kind: 'env' }], readings: [W('weekly_all', 1.2, T(24, 23), at, 'cofounder:quds1')] }),
+      acct({ key: UU.quds2, email: 'quds2@example.com', logins: [{ id: 'env:quds2', kind: 'env' }], readings: [W('weekly_all', 36.7, T(25, 21), at, 'cofounder:quds2'), W('weekly_scoped:fable', 47.6, T(25, 21), at, 'cofounder:quds2')] }),
+    ],
+  });
+  const d = { config: LIVE_CONFIG, home: fakeHome, vaultSnapshot: LIVE_VAULT };
+  let ins = await tickMod.inputs({ now: NOW, deps: Object.assign({ data: pic(0.9) }, d) });
+  let r = policy.decide({ now: NOW, homes: ins.homes });
+  assert.deepStrictEqual([r.main.home, r.fable.home, r.fable.rule], ['shared', 'shared', 'main_has_fable']);
+  ins = await tickMod.inputs({ now: NOW, deps: Object.assign({ data: pic(100) }, d) });
+  r = Object.assign(policy.decide({ now: NOW, homes: ins.homes }), { tickAt: NOW });
+  assert.strictEqual(r.main.home, 'shared', 'main unchanged');
+  assert.deepStrictEqual([r.fable.home, r.fable.rule], ['quds2', 'soonest_fable_reset'], 'quds1 has no measured Fable window, quds2 is main:false but a Fable destination');
+  assert.strictEqual(cand(r, 'quds1').fable.reason, 'no_fable_reading');
+  assert.strictEqual(cand(r, 'quds2').main.reasonText, 'מחוץ לסבב הכללי; משתתף רק כיעד לעבודה שצריכה Fable');
+  const line = policy.explain(r).find((l) => l.trim().startsWith('quds2'));
+  assert(line.includes('quds2') && line.includes('מחוץ לסבב הכללי; משתתף רק כיעד לעבודה שצריכה Fable'), line);
+  assert.strictEqual(r.fable.fableWindow.percent, 47.6);
+  cleanState();
+});
+
+test('the active vault entry is never parked', async () => {
+  cleanState();
+  const pic = livePicture(NOW);
+  pic.accounts[0].logins[0].state = 'unknown'; // the shared read failed and nothing is cached
+  pic.accounts[0].key = 'login:shared';
+  pic.accounts[0].email = null;
+  const ins = await tickMod.inputs({ now: NOW, deps: { data: pic, config: LIVE_CONFIG, home: fakeHome, vaultSnapshot: LIVE_VAULT } });
+  assert(!ins.parked.some((p) => p.vaultId === 'office'), JSON.stringify(ins.parked));
+  const sh = ins.homes.find((h) => h.home === 'shared');
+  assert.deepStrictEqual([sh.accountKey, sh.email, sh.factsSource], [UU.office, 'office@example.com', 'vault'], "identity from the active vault entry");
+  assert.deepStrictEqual(ins.parked.map((p) => p.vaultId), ['charediblog', 'gmail-max']);
+  // even when another vault entry has the same account as the active one, the active one is not parked
+  const v2 = { activeId: 'office', accounts: LIVE_VAULT.accounts.concat([{ id: 'office-old', identity: { accountUuid: UU.office } }]) };
+  const ins2 = await tickMod.inputs({ now: NOW, deps: { data: livePicture(NOW), config: LIVE_CONFIG, home: fakeHome, vaultSnapshot: v2 } });
+  assert(!ins2.parked.some((p) => p.vaultId === 'office' || p.vaultId === 'office-old'), 'its account has a home');
+  cleanState();
+});
+
+test('gathering failing for 30 minutes alerts once, about measuring', async () => {
+  cleanState();
+  const good = tickDeps(livePicture(NOW));
+  await tickMod.tick({ now: NOW, deps: good.deps });
+  const calls = [];
+  const conf = Object.assign({}, LIVE_CONFIG, { policy: { alertCommand: ['/usr/bin/true', '--desk'] } });
+  const bad = tickDeps({ accounts: [] }, { spawnAlert: (argv, text) => calls.push(argv.concat([text])), config: conf });
+  for (const m of [5, 10, 20, 34]) await tickMod.tick({ now: NOW + m * MIN, deps: bad.deps });
+  assert.strictEqual(calls.length, 0, 'not before 30 minutes of failing');
+  await tickMod.tick({ now: NOW + 36 * MIN, deps: bad.deps });
+  assert.strictEqual(calls.length, 1, 'once');
+  assert(/המדידה נכשלת מאז/.test(calls[0][2]) && !/אין חשבון/.test(calls[0][2]), calls[0][2]);
+  await tickMod.tick({ now: NOW + 41 * MIN, deps: bad.deps });
+  assert.strictEqual(calls.length, 1, 'one per episode');
+  const ok2 = tickDeps(livePicture(NOW + 46 * MIN), { spawnAlert: (argv, text) => calls.push(argv.concat([text])), config: conf });
+  await tickMod.tick({ now: NOW + 46 * MIN, deps: ok2.deps });
+  const h = JSON.parse(fs.readFileSync(tickMod.healthFile(), 'utf8'));
+  assert.deepStrictEqual([h.alert, h.consecutiveFailures, h.failingSince], [null, 0, null], 'cleared on the first success');
+  assert.strictEqual(calls.length, 1);
+  cleanState();
+});
+
+test('the alert command starts detached, after route and health are written, and the tick does not wait for it', async () => {
+  cleanState();
+  const seen = [];
+  const { deps } = tickDeps({ accounts: [acct({ key: UU.zed, email: 'z@example.com', logins: [{ id: 'env:zed', kind: 'env' }], readings: [W('weekly_all', 99.5, NOW + D, NOW - MIN, 'cofounder:zed')] })] }, {
+    spawnAlert: (argv, text) => {
+      seen.push({ route: fs.existsSync(tickMod.routeFile()), health: fs.existsSync(tickMod.healthFile()), text });
+      return { started: true };
+    },
+    config: { policy: { alertCommand: ['/usr/bin/true'] } },
+  });
+  const r = await tickMod.tick({ now: NOW, deps });
+  assert.strictEqual(seen.length, 1);
+  assert.deepStrictEqual([seen[0].route, seen[0].health], [true, true]);
+  assert(JSON.parse(readRouteRaw()).alert.notifiedAt === NOW, 'the stamp is in the written route');
+  assert.deepStrictEqual(r.alerted, { started: true });
+  cleanState();
+});
+
+// --- the feed path: a failed read is never a finding ---------------------------------------------------
+
+test('an old feed that says keychain:false without keychain_error is unknown, not no_login', async () => {
+  const base = { env: true, dir: path.join(fakeHome, '.claude-envs', 'quds1'), measured_at: NOW - MIN, windows: [], users: [] };
+  const run = async (fields) => {
+    const feed = { available: () => true, call: async (cmd) => (cmd === 'accounts' ? { ok: true, logins: [Object.assign({ name: 'quds1' }, base, fields)] } : { ok: true, results: [] }) };
+    const data = await accounts.collect({ now: NOW, deps: { home: fakeHome, vault: { load: () => ({ accounts: [] }), readActiveId: () => null }, cofounder: feed, keychainRead: async () => null } });
+    return data.accounts.flatMap((a) => a.logins).find((l) => l.id === 'env:quds1').state;
+  };
+  assert.strictEqual(await run({ keychain: false, account: null, token_expires_at: null, state: 'no_keychain' }), 'unknown', 'old feed: cannot tell');
+  assert.strictEqual(await run({ account: null, token_expires_at: null, state: 'no_keychain' }), 'unknown', 'no keychain field: cannot tell');
+  assert.strictEqual(await run({ keychain: null, keychain_error: 'security: timed out', account: null, token_expires_at: null }), 'unknown', 'the read failed');
+  assert.strictEqual(await run({ keychain: false, keychain_error: 'locked', account: null, token_expires_at: null }), 'unknown', 'false with an error is a failure');
+  assert.strictEqual(await run({ keychain: false, keychain_error: null, account: null, token_expires_at: null }), 'no_login', 'the new feed: a clean not-found');
+  assert.strictEqual(await run({ keychain: true, account: UU.quds1, token_expires_at: null, has_refresh: false }), 'no_login', 'read fine, no tokens');
+  assert.strictEqual(await run({ keychain: true, account: UU.quds1, token_expires_at: NOW + 4 * H, has_refresh: true, state: 'no_keychain' }), 'ok', "the store's old state word is history");
+  assert.strictEqual(await run({ keychain: true, account: UU.quds1, token_expires_at: NOW + 4 * H, has_refresh: true, state: 'invalid_login' }), 'invalid', 'a 401/403 measurement stays definite');
+});
+
+test('every Keychain read failing in one tick, native and feed alike, moves nothing', async () => {
+  cleanState();
+  const h = path.join(tmp, 'allfail');
+  for (const d of ['.claude/sessions', '.claude-envs/zed/sessions', '.claude-envs/yon/sessions']) fs.mkdirSync(path.join(h, d), { recursive: true });
+  const yonSvc = accounts.envService(path.join(h, '.claude-envs', 'yon'));
+  let failing = false;
+  const goodLogin = (name, uuid) => ({ name, env: name !== 'shared', dir: name === 'shared' ? path.join(h, '.claude') : path.join(h, '.claude-envs', name), keychain: true, account: uuid, label: `${name}@example.com`, state: 'ok', measured_at: NOW - 2 * MIN, windows_measured_at: NOW - 2 * MIN, token_expires_at: NOW + 4 * H, has_refresh: true, windows: [], users: [] });
+  const badLogin = (name) => ({ name, env: name !== 'shared', dir: name === 'shared' ? path.join(h, '.claude') : path.join(h, '.claude-envs', name), keychain: null, keychain_error: 'security: timed out', account: null, label: null, state: 'no_keychain', measured_at: NOW - 2 * MIN, token_expires_at: null, has_refresh: false, windows: [], users: [] });
+  const feed = { available: () => true, call: async (cmd) => (cmd === 'accounts' ? { ok: true, logins: failing ? [badLogin('shared'), badLogin('zed')] : [goodLogin('shared', UU.office), goodLogin('zed', UU.zed)] } : { ok: true, results: [] }) };
+  const yonBlob = JSON.stringify({ claudeAiOauth: { accessToken: 'sk-ant-oat01-YON', refreshToken: 'sk-ant-ort01-YON', expiresAt: NOW + 5 * H, accountUuid: UU.yon } });
+  const adeps = {
+    home: h,
+    vault: { load: () => ({ accounts: [] }), readActiveId: () => null },
+    cofounder: feed,
+    keychainRead: async (svc) => {
+      if (failing) throw new Error('security timed out');
+      return svc === yonSvc ? yonBlob : null;
+    },
+    fetch: async () => ({ status: 500, json: async () => ({}) }),
+    fetchProfile: async () => null,
+  };
+  const ud = path.join(stateDir, 'usage');
+  fs.mkdirSync(ud, { recursive: true });
+  const put = (key, list) => fs.writeFileSync(path.join(ud, `${key}.json`), JSON.stringify({ key, readings: list, lastMeasure: { at: NOW - 2 * MIN, state: 'ok', via: 'x' } }));
+  put(UU.office, [W('weekly_all', 1.2, T(20, 12), NOW - 2 * MIN, 'cofounder:shared'), W('weekly_scoped:fable', 0.9, T(20, 12), NOW - 2 * MIN, 'cofounder:shared')]);
+  put(UU.zed, [W('weekly_all', 0, T(21, 21), NOW - 2 * MIN, 'cofounder:zed')]);
+  put(UU.yon, [W('weekly_all', 5, T(22, 9), NOW - 2 * MIN, 'env:yon (Keychain)')]);
+  const calls = [];
+  const logs = [];
+  const tdeps = { accountsDeps: adeps, home: h, config: { policy: { alertCommand: ['/usr/bin/true'] } }, vaultSnapshot: { accounts: [], activeId: null }, liveHomes: new Set(), log: (l) => logs.push(l), policyLog: () => {}, spawnAlert: (...a) => calls.push(a) };
+  const r1 = await tickMod.tick({ now: NOW, deps: tdeps });
+  assert.strictEqual(r1.route.main.home, 'shared');
+  assert.deepStrictEqual(r1.route.candidates.map((c) => [c.home, c.loginState]), [['shared', 'ok'], ['yon', 'ok'], ['zed', 'ok']]);
+  const factsBefore = fs.readFileSync(tickMod.factsFile(), 'utf8');
+  const linesBefore = logs.length;
+
+  failing = true;
+  const r2 = await tickMod.tick({ now: NOW + 5 * MIN, deps: tdeps });
+  assert.strictEqual(r2.gathered, true, 'the logins came back, only their reads failed');
+  const onDisk = JSON.parse(fs.readFileSync(tickMod.routeFile(), 'utf8'));
+  assert.strictEqual(onDisk.main.home, 'shared', 'main unchanged');
+  assert.strictEqual(onDisk.fable.home, 'shared');
+  assert(onDisk.candidates.every((c) => c.main.eligible || c.main.reason === null), JSON.stringify(onDisk.candidates.map((c) => c.main)));
+  assert.deepStrictEqual(onDisk.candidates.map((c) => [c.home, c.loginState]), [['shared', 'ok'], ['yon', 'ok'], ['zed', 'ok']], 'cached states, not invented ones');
+  assert.strictEqual(onDisk.alert, null);
+  assert.strictEqual(calls.length, 0, 'no alert');
+  assert.strictEqual(fs.readFileSync(tickMod.factsFile(), 'utf8'), factsBefore, 'facts cache byte for byte unchanged');
+  assert(!logs.slice(linesBefore).some((l) => /^policy: main/.test(l)), 'no switch line: ' + logs.slice(linesBefore).join(' / '));
+  const hl = JSON.parse(fs.readFileSync(tickMod.healthFile(), 'utf8'));
+  for (const n of ['shared', 'zed', 'yon']) assert(hl.perHome[n].lastReadError && hl.perHome[n].retryAt, `${n} failure recorded`);
+  assert(/COFOUNDER לא הצליח לקרוא את ה-Keychain/.test(hl.perHome.zed.lastReadError.what));
+  cleanState();
+});
+
+test('a definite negative needs two reads 30 s apart while the home has a fresh measurement', () => {
+  const prev = { homes: { q: { loginId: 'env:q', accountKey: UU.quds1, email: 'q@example.com', loginState: 'ok', readAt: NOW - 5 * MIN } } };
+  const neg = (at) => ({ facts: { q: { loginId: 'env:q', accountKey: null, email: null, loginState: 'no_login', readAt: at } }, failed: {} });
+  const f1 = tickMod.mergeFacts(prev, neg(NOW), { now: NOW, hasFresh: () => true });
+  assert.strictEqual(f1.homes.q.loginState, 'ok', 'one read is not enough');
+  assert.deepStrictEqual(f1.homes.q.pendingNegative, { state: 'no_login', firstSeenAt: NOW });
+  const f2 = tickMod.mergeFacts(f1, neg(NOW + 10 * 1000), { now: NOW + 10 * 1000, hasFresh: () => true });
+  assert.strictEqual(f2.homes.q.loginState, 'ok', 'not 30 s apart yet');
+  assert.strictEqual(f2.homes.q.pendingNegative.firstSeenAt, NOW);
+  const f3 = tickMod.mergeFacts(f2, neg(NOW + 31 * 1000), { now: NOW + 31 * 1000, hasFresh: () => true });
+  assert.strictEqual(f3.homes.q.loginState, 'no_login', 'confirmed');
+  assert(!f3.homes.q.pendingNegative);
+  const okAgain = tickMod.mergeFacts(f1, { facts: { q: Object.assign({}, prev.homes.q, { readAt: NOW + MIN }) }, failed: {} }, { now: NOW + MIN, hasFresh: () => true });
+  assert(!okAgain.homes.q.pendingNegative && okAgain.homes.q.loginState === 'ok', 'a good read in between clears it');
+  const nofresh = tickMod.mergeFacts(prev, neg(NOW), { now: NOW, hasFresh: () => false });
+  assert.strictEqual(nofresh.homes.q.loginState, 'no_login', 'no fresh measurement: taken at once');
+  const inv = tickMod.mergeFacts(prev, { facts: { q: Object.assign({}, prev.homes.q, { loginState: 'invalid' }) }, failed: {} }, { now: NOW, hasFresh: () => true });
+  assert.strictEqual(inv.homes.q.loginState, 'invalid', 'a 401/403 is immediate');
+});
+
+test('a move of main for a failure waits one tick; the owner\'s reasons move at once', () => {
+  const homes = (o) => [home('shared', Object.assign({ weekly: rd(1, T(20, 12)) }, o)), home('g', { weekly: rd(0, T(21, 21)) })];
+  const r0 = Object.assign(policy.decide({ now: NOW, homes: homes({}) }), { tickAt: NOW });
+  assert.strictEqual(r0.main.home, 'shared');
+  const t1 = NOW + 5 * MIN;
+  const r1 = tickMod.holdSwitch(r0, policy.decide({ now: t1, prev: r0, homes: homes({ loginState: 'no_login' }) }), t1);
+  assert.strictEqual(r1.main.home, 'shared', 'kept for this tick');
+  assert.deepStrictEqual(r1.pendingSwitch, { to: 'g', reason: 'no_login', firstSeenAt: t1 });
+  assert.strictEqual(policy.logLine(r0, Object.assign(r1, { tickAt: t1 })), null, 'no switch line');
+  const t2 = t1 + 5 * MIN;
+  const r2 = tickMod.holdSwitch(r1, policy.decide({ now: t2, prev: r1, homes: homes({ loginState: 'no_login' }) }), t2);
+  assert.strictEqual(r2.main.home, 'g', 'the same on the next tick: it moves');
+  assert(!r2.pendingSwitch);
+  // the condition went away: no move, no pending
+  const r1b = tickMod.holdSwitch(r1, policy.decide({ now: t2, prev: r1, homes: homes({}) }), t2);
+  assert.strictEqual(r1b.main.home, 'shared');
+  assert(!r1b.pendingSwitch);
+  // no fresh measurement of the previous main: at once
+  const rn = tickMod.holdSwitch(r0, policy.decide({ now: t1, prev: r0, homes: [home('shared', { loginState: 'invalid' }), home('g', { weekly: rd(0, T(21, 21)) })] }), t1);
+  assert.strictEqual(rn.main.home, 'g');
+  // the owner's reasons: floor, five_hour, login_ending, a passed reset
+  for (const o of [{ weekly: rd(99.5, T(20, 12)) }, { fiveHour: rd(100, NOW + H) }, { loginExpiresAt: t1 + 2 * H }]) {
+    const r = tickMod.holdSwitch(r0, policy.decide({ now: t1, prev: r0, homes: homes(o) }), t1);
+    assert.strictEqual(r.main.home, 'g', JSON.stringify(o));
+    assert(!r.pendingSwitch);
+  }
+  const after = T(20, 12, 5);
+  const rr = tickMod.holdSwitch(r0, policy.decide({ now: after, prev: r0, homes: [home('shared', { weekly: rd(0, T(27, 12), after - MIN) }), home('g', { weekly: rd(0, T(21, 21), after - MIN) })] }), after);
+  assert.strictEqual(rr.main.home, 'g', 'reset passed: immediate');
+});
+
 // --- launchd plist ---------------------------------------------------------------------------------------
 
 test('the policy plist: node, bin, policy tick; every 300 s and at load; no KeepAlive', () => {
@@ -822,7 +1306,8 @@ test('the policy plist: node, bin, policy tick; every 300 s and at load; no Keep
   assert(/<array>\s*<string>\/opt\/homebrew\/bin\/node<\/string>\s*<string>\/repo\/bin\/claude-switch.js<\/string>\s*<string>policy<\/string>\s*<string>tick<\/string>\s*<\/array>/.test(x));
   assert(/<key>StartInterval<\/key>\s*<integer>300<\/integer>/.test(x));
   assert(/<key>RunAtLoad<\/key>\s*<true\/>/.test(x));
-  assert(/<key>ProcessType<\/key>\s*<string>Background<\/string>/.test(x));
+  assert(/<key>ProcessType<\/key>\s*<string>Standard<\/string>/.test(x), 'Standard, not Background (throttled under load)');
+  assert(!x.includes('Background'));
   assert(/<key>StandardOutPath<\/key>\s*<string>\/s\/policy.log<\/string>/.test(x));
   assert(/<key>StandardErrorPath<\/key>\s*<string>\/s\/policy.log<\/string>/.test(x));
   assert(/<key>HOME<\/key>\s*<string>\/Users\/u<\/string>/.test(x));
@@ -876,8 +1361,8 @@ test('a login end from the COFOUNDER feed (login_expires_at) reaches loginExpire
         ? {
             ok: true,
             logins: [
-              { name: 'quds1', env: true, dir: path.join(fakeHome, '.claude-envs', 'quds1'), account: UU.quds1, state: 'ok', token_expires_at: NOW + 4 * H, login_expires_at: NOW + 5 * H, has_refresh: true, measured_at: NOW - MIN, windows: [{ kind: 'weekly_all', percent: 1.2, resets_at: T(24, 23) }], users: [] },
-              { name: 'quds2', env: true, dir: path.join(fakeHome, '.claude-envs', 'quds2'), account: UU.quds2, state: 'ok', token_expires_at: NOW + 4 * H, has_refresh: true, measured_at: NOW - MIN, windows: [{ kind: 'weekly_all', percent: 26, resets_at: T(25, 21) }], users: [] },
+              { name: 'quds1', env: true, dir: path.join(fakeHome, '.claude-envs', 'quds1'), account: UU.quds1, state: 'ok', keychain: true, token_expires_at: NOW + 4 * H, login_expires_at: NOW + 5 * H, has_refresh: true, measured_at: NOW - MIN, windows: [{ kind: 'weekly_all', percent: 1.2, resets_at: T(24, 23) }], users: [] },
+              { name: 'quds2', env: true, dir: path.join(fakeHome, '.claude-envs', 'quds2'), account: UU.quds2, state: 'ok', keychain: true, token_expires_at: NOW + 4 * H, has_refresh: true, measured_at: NOW - MIN, windows: [{ kind: 'weekly_all', percent: 26, resets_at: T(25, 21) }], users: [] },
             ],
           }
         : { ok: true, results: [] },

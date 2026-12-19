@@ -591,3 +591,4 @@ tr.parked { color: var(--ink-2); }
 .chip.spent { border-color: var(--crit-fill); background: var(--crit-track); color: var(--ink); }
 .resume { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; margin-block-start: 3px; }
 .copyable { user-select: all; -webkit-user-select: all; background: var(--surface-2); border: 1px solid var(--hair); border-radius: 4px; padding: 1px 5px; overflow-wrap: anywhere; }
+.pc-quiet { margin: 0; }

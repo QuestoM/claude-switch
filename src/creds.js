@@ -176,11 +176,18 @@ async function fetchProfile(accessToken) {
       signal: controller.signal,
     });
   } catch (_) {
-    return null; // network error or timeout (aborted) — unknown
-  } finally {
     clearTimeout(timer);
+    return null; // network error or timeout (aborted) — unknown
   }
-
+  // The timer stays armed through the body read, so a stalled body is aborted too.
+  if (res.status !== 200) {
+    clearTimeout(timer);
+    try {
+      if (res.body && typeof res.body.cancel === 'function') res.body.cancel().catch(() => {});
+    } catch (_) {
+      /* nothing to release */
+    }
+  }
   if (res.status === 401 || res.status === 403) {
     return { ok: false, status: res.status, invalid: true };
   }
@@ -191,6 +198,8 @@ async function fetchProfile(accessToken) {
     json = await res.json();
   } catch (_) {
     return null; // 200 but unparseable — treat as unknown
+  } finally {
+    clearTimeout(timer);
   }
   const account = (json && json.account) || {};
   const organization = (json && json.organization) || {};

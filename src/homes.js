@@ -128,13 +128,46 @@ function pidAlive(pid) {
 }
 
 function psList(withEnv) {
-  const args = withEnv ? ['-axEww', '-o', 'pid=,command='] : ['-axww', '-o', 'pid=,command='];
+  const args = withEnv ? ['-axEww', '-o', 'pid=,command='] : ['-axww', '-o', 'pid=,ppid=,command='];
   const r = spawnSync('ps', args, { encoding: 'utf8', timeout: 5000, maxBuffer: 64 * 1024 * 1024 });
   if (r.error || r.status !== 0 || !String(r.stdout || '').trim()) throw new Error('ps failed');
   return String(r.stdout);
 }
 
-/** Another live claude-switch process that loads and saves the whole vault (own pid excluded). */
+const WRITER_SUBCOMMANDS = ['run', 'watch', 'check', 'use', 'switch', 'add', 'remove', 'rm', 'capture', 'usage', 'home'];
+// Launchers that carry the command text in their own argv but are not the writer.
+const NOT_WRITER_ARGV0 = /^(sh|bash|zsh|dash|fish|env|sudo|timeout|nohup)$/;
+const NODE_ARGV0 = /^node(\d+(\.\d+)*)?$/;
+const BIN_RE = /^claude-switch(\.js)?$/;
+
+/**
+ * Is a ps command line a process that IS a vault writer? Only node running the
+ * claude-switch bin (argv: node [node options] <.../claude-switch(.js)> <sub>),
+ * or the bin itself as argv0 (<.../claude-switch(.js)> <sub>), with <sub> one of
+ * WRITER_SUBCOMMANDS. A shell, env, sudo, timeout or nohup whose argv merely
+ * contains that text is never one. Pure; exported for tests.
+ */
+function isWriterCommand(cmdline) {
+  const t = String(cmdline || '').trim().split(/\s+/).filter(Boolean);
+  if (!t.length) return false;
+  const a0 = path.basename(t[0]);
+  if (NOT_WRITER_ARGV0.test(a0)) return false;
+  let i;
+  if (BIN_RE.test(a0)) i = 1;
+  else if (NODE_ARGV0.test(a0)) {
+    let j = 1;
+    while (j < t.length && t[j].startsWith('-')) j++; // node options before the script
+    if (j >= t.length || !BIN_RE.test(path.basename(t[j]))) return false;
+    i = j + 1;
+  } else return false;
+  return i < t.length && WRITER_SUBCOMMANDS.includes(t[i]);
+}
+
+/**
+ * Another live claude-switch process that loads and saves the whole vault.
+ * Excluded: this process and every ancestor of it (walked by ppid through the
+ * same listing), so the shell that launched `home add` never blocks it.
+ */
 function defaultWriterCheck(d) {
   for (const f of [cfg.runLockFile, cfg.watchLockFile]) {
     const j = readJson(f);
@@ -147,10 +180,21 @@ function defaultWriterCheck(d) {
   } catch (e) {
     return { error: e.message };
   }
+  const rows = [];
+  const parent = new Map();
   for (const line of text.split('\n')) {
-    const m = line.match(/^\s*(\d+)\s+(.*)$/);
-    if (!m || Number(m[1]) === process.pid) continue;
-    if (WRITER_RE.test(m[2])) return { pid: Number(m[1]) };
+    const m = line.match(/^\s*(\d+)\s+(\d+)\s+(.*)$/);
+    if (!m) continue;
+    rows.push({ pid: Number(m[1]), cmd: m[3] });
+    parent.set(Number(m[1]), Number(m[2]));
+  }
+  if (!rows.length) return { error: 'ps listing has no pid/ppid rows' };
+  const mine = new Set([process.pid]);
+  for (let p = parent.get(process.pid); p && p > 1 && !mine.has(p); p = parent.get(p)) mine.add(p);
+  if (process.ppid) mine.add(process.ppid); // even when the listing missed us
+  for (const r of rows) {
+    if (mine.has(r.pid)) continue;
+    if (isWriterCommand(r.cmd)) return { pid: r.pid };
   }
   return null;
 }
@@ -904,6 +948,9 @@ module.exports = {
   liveSessions,
   // exported for tests and the CLI
   WRITER_RE,
+  WRITER_SUBCOMMANDS,
+  isWriterCommand,
+  defaultWriterCheck,
   defaultServiceOf,
   realKeychain,
   validName,

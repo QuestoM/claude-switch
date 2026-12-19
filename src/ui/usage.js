@@ -113,18 +113,30 @@ async function fetchUsage(accessToken, { fetchImpl, timeoutMs = 10000, now, hold
     clearTimeout(timer);
     return record(base);
   }
-  clearTimeout(timer);
+  // The timer stays armed through the body read: a stalled body is aborted too
+  // (it used to be cleared here, so a body that never ended held its socket open).
 
   const status = typeof res.status === 'number' ? res.status : 0;
-  if (status === 401 || status === 403) return record(Object.assign(base, { status, state: 'invalid' }));
-  if (status === 429) return record(Object.assign(base, { status, state: 'rate_limited', rateLimited: true }));
-  if (status !== 200) return record(Object.assign(base, { status }));
+  const discard = () => {
+    clearTimeout(timer);
+    // release the connection instead of leaving an unread body open
+    try {
+      if (res.body && typeof res.body.cancel === 'function') res.body.cancel().catch(() => {});
+    } catch (_) {
+      /* nothing to release */
+    }
+  };
+  if (status === 401 || status === 403) return discard(), record(Object.assign(base, { status, state: 'invalid' }));
+  if (status === 429) return discard(), record(Object.assign(base, { status, state: 'rate_limited', rateLimited: true }));
+  if (status !== 200) return discard(), record(Object.assign(base, { status }));
   let body;
   try {
     body = await res.json();
   } catch (_) {
+    clearTimeout(timer);
     return record(Object.assign(base, { status }));
   }
+  clearTimeout(timer);
   if (!body || typeof body !== 'object') return record(Object.assign(base, { status }));
   const started = body.seven_day_breakdown && body.seven_day_breakdown.window_started_at;
   return record({

@@ -51,7 +51,7 @@ const TIMEOUTS = {
   accounts: 5000,
   disk: 10000,
   diskFresh: 15 * 60 * 1000, // du runs 120 s per folder, two at a time
-  policy: 2000, // a file read (route.json) and the service status
+  policy: 4000, // file reads: route.json, the measurement store (preview), policy-health.json, the plist
   free: 30000, // derived; catalog re-validates every item (6.6 s measured for 633 items)
   autoMeasure: 90 * 1000,
   measure: 3 * 60 * 1000,
@@ -266,7 +266,7 @@ function createServer(opts = {}) {
     } catch (_) {
       /* unreadable config: the old mode */
     }
-    const out = { route: null, fresh: false, ageMs: null, service: { installed: false, lastTickAt: null }, mode, error: null };
+    const out = { route: null, fresh: false, ageMs: null, service: { installed: false, lastTickAt: null }, mode, computed: null, health: null, error: null };
     const errors = [];
     try {
       const t = policyMod('policy-tick', 'policyTick');
@@ -293,6 +293,31 @@ function createServer(opts = {}) {
       }
     } catch (e) {
       errors.push(e.missing ? `המודול ${e.missing} עוד לא קיים` : `מצב השירות לא נקרא: ${e.message}`);
+    }
+    // The decision as it would be made now, from the same store the account cards read.
+    try {
+      const t = policyMod('policy-tick', 'policyTick');
+      if (typeof t.preview === 'function') {
+        const c = await Promise.resolve(t.preview({ now: now() }));
+        const r = c && c.route && typeof c.route === 'object' ? c.route : c;
+        if (r && typeof r === 'object') out.computed = Object.assign({}, r, { computedAt: r.computedAt || now() });
+      }
+    } catch (e) {
+      if (!e.missing) errors.push(`החישוב הנוכחי נכשל: ${e.message}`);
+    }
+    // The tick's own health file: what failed last, and when it tries again.
+    try {
+      const t = policyMod('policy-tick', 'policyTick');
+      if (typeof t.readHealth === 'function') out.health = (await Promise.resolve(t.readHealth({ now: now() }))) || null;
+      else throw Object.assign(new Error('no readHealth'), { fallback: true });
+    } catch (e) {
+      try {
+        const raw = fs.readFileSync(path.join(home, 'policy-health.json'), 'utf8');
+        const h = JSON.parse(raw);
+        out.health = h && typeof h === 'object' ? h : null;
+      } catch (e2) {
+        if (e2.code !== 'ENOENT') errors.push('policy-health.json לא קריא');
+      }
     }
     out.error = errors.length ? errors.join('; ') : null;
     return out;

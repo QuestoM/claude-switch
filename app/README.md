@@ -52,8 +52,15 @@ every non-visual mode, the build's refusals and the code signature.
   the page with `&screen=<s>`, waits for `window.__csReady === true` (50 ms
   polls, default 15000 ms), waits 300 ms more, takes `WKWebView.takeSnapshot`
   and writes a PNG of `width*scale` x `height*scale` pixels (scale default 1).
-  Prints `{"ok":true,"path":..,"width":..,"height":..,"waitedMs":..}` or
-  `{"ok":false,"error":".."}` (exit 1).
+  Prints `{"ok":true,"path":..,"width":..,"height":..,"waitedMs":..,"visibilityState":..,"visibilityRetries":..}`
+  or `{"ok":false,"error":"..",...}` (exit 1). After didFinish it checks
+  `document.visibilityState`; when "hidden" it orders the window front again, up
+  to 3 times 300 ms apart. Every exit is `_exit()` right after the JSON line
+  (a run at load above 100 printed its failure and then sat in `exit()` for
+  about 30 minutes), and a background watchdog (`--timeout` + 10 s) prints
+  `{"ok":false,"error":"watchdog: snapshot did not finish"}` and exits even when
+  the main thread is stuck, killing a private demo server first. `--trash` has
+  the same watchdog at 30 s.
 - **`--trash <abs path>`.** No window. Protected trees: `/Users/home/Code/questo/neocortex`
   plus `protectedPaths` from `<CLAUDE_SWITCH_DIR or ~/.claude-switch>/config.json`;
   a config that exists but cannot be parsed refuses everything. Refuses, by
@@ -77,7 +84,12 @@ Environment variables (none changes anything when unset):
   "navStartMs", "didFinishMs", "readyMs"}`, milliseconds since the first
   statement of main. A launch that hands over to a running instance writes
   `{"startedAtEpochMs", "handedOverToPid", "readyMs": null}`.
+  The line also carries `windowVisible` and `onActiveSpace`: WebKit pauses a
+  page whose window is not visible, and a launch that is not activated can land
+  off the active Space (measured on 2026-12-20: `onActiveSpace` false, `readyMs`
+  null), which a Finder launch, being activated, does not.
 - `CS_EXIT_AFTER_READY=1`: quit 500 ms after that line is written.
+- `CS_TEST_BLOCK_MAIN=1`: snapshot mode wedges its main thread (watchdog test).
 - `CS_TRACE=1`: timestamped trace lines on stderr.
 - `CS_OFFSCREEN=alpha|back|frame|none`: snapshot window strategy (experiments
   only; default `alpha`).
@@ -99,7 +111,11 @@ as occluded, and a window outside all screens or not ordered in counts as
 occluded. An alpha-0 window counts as visible, paints, and `takeSnapshot`
 returns the real pixels. `alpha` is the default because a window ordered to
 the back can still be occluded by the owner's other windows; an alpha-0
-window at the front cannot, and it shows nothing and takes no clicks. The
+window at the front cannot, and it shows nothing and takes no clicks. On
+2026-12-20 at load ~115 a run went from visible to hidden within 2 s (another
+app's window over it, or a Space change), so the snapshot window now sits at
+`.statusBar` level on all Spaces (`canJoinAllSpaces`, `fullScreenAuxiliary`)
+and is ordered front again whenever it reports occluded while waiting. The
 same rule bit the normal mode: launched without activation (direct exec,
 `open -g`) the window stayed behind others, was occluded, and the page never
 became ready; the window is therefore ordered front with

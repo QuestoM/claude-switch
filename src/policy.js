@@ -77,19 +77,25 @@ function usable(r, now, freshMs) {
   return { percent: r.percent, resetsAt: typeof r.resetsAt === 'number' ? r.resetsAt : null, at: r.at };
 }
 
-/** Why a weekly reading is unknown, in Hebrew, for "לא נמדד: <why>". */
+/**
+ * Why a home has no usable weekly reading, saying only what is true, e.g.
+ * "לא נמדד ב-30 הדקות האחרונות (קריאה אחרונה לפני 41 דקות; הקריאה מה-Keychain נכשלה ב-01:16, ניסיון הבא 01:18)".
+ */
 function unknownWhy(h, now, freshMs) {
   const w = h.weekly || h.lastWeekly || null;
-  if (w && typeof w.resetsAt === 'number' && w.resetsAt <= now) return `החלון התאפס ב-${ddmm(w.resetsAt)} ועוד לא נמדד מאז`;
-  if (h.loginState === 'unknown') return 'קריאת ה-Keychain נכשלה';
+  if (w && typeof w.resetsAt === 'number' && w.resetsAt <= now) return `לא נמדד מאז שהחלון התאפס ב-${ddmm(w.resetsAt)}`;
+  const bits = [];
+  if (w && typeof w.at === 'number') bits.push(w.at > now ? 'הקריאה האחרונה מתוארכת לעתיד' : `קריאה אחרונה לפני ${heAge(now - w.at)}`);
+  else bits.push('אין קריאה מדודה');
   const ms = h.measure && h.measure.state;
-  if (ms === 'unreachable') return 'שרת השימוש לא נגיש';
-  if (ms === 'rate_limited') return 'השרת הגביל את הקריאה';
-  if (ms === 'invalid') return 'השרת דחה את הטוקן';
-  if (h.loginState === 'expired') return 'הטוקן פג';
-  if (w && typeof w.at === 'number' && now - w.at > freshMs) return `הקריאה האחרונה בת ${heAge(now - w.at)}`;
-  if (ms && ms !== 'ok') return `המדידה האחרונה: ${ms}`;
-  return 'אין קריאה מדודה';
+  const MS = { unreachable: 'שרת השימוש לא נגיש', rate_limited: 'השרת הגביל את הקריאה', invalid: 'השרת דחה את הטוקן', expired: 'הטוקן פג' };
+  if (ms && ms !== 'ok') bits.push(`המדידה האחרונה: ${MS[ms] || ms}`);
+  if (h.loginState === 'expired') bits.push('הטוקן פג (נמדד שוב רק אחרי שה-CLI של הבית מחדש אותו)');
+  if (h.readError && typeof h.readError.at === 'number') {
+    bits.push(`הקריאה מה-Keychain נכשלה ב-${hhmm(h.readError.at)}${typeof h.retryAt === 'number' ? `, ניסיון הבא ${hhmm(h.retryAt)}` : ''}`);
+  } else if (h.loginState === 'unknown') bits.push('מצב הכניסה עוד לא נקרא');
+  const mins = Math.round(freshMs / MIN);
+  return `לא נמדד ב-${mins} הדקות האחרונות (${bits.join('; ')})`;
 }
 
 // --- eligibility ---------------------------------------------------------------
@@ -98,10 +104,18 @@ function verdict(reason, reasonText) {
   return { eligible: !reason, reason: reason || null, reasonText: reason ? reasonText : null };
 }
 
-/** Login, weekly and 5-hour tests shared by main and Fable. Returns a verdict or null when all pass. */
-function loginTests(h, now, c) {
+/**
+ * Login tests shared by main and Fable. Only definite knowledge excludes: a
+ * cached "invalid" or "no_login" from a read that succeeded, a measurement
+ * that came back 401/403 (and is not older than the reading), or a login end
+ * inside the margin. A failed read ("unknown") or an expired access token
+ * excludes nothing: a fresh measurement proves the login worked then.
+ */
+function loginTests(h, now, c, weekly) {
   if (h.loginState === 'no_login') return verdict('no_login', 'אין כניסה');
   if (h.loginState === 'invalid') return verdict('login_dead', 'כניסה מתה');
+  const m = h.measure;
+  if (m && m.state === 'invalid' && typeof m.at === 'number' && (!weekly || m.at >= weekly.at)) return verdict('login_dead', `כניסה מתה: השרת דחה את הטוקן (401/403) ב-${ddmm(m.at)}`);
   if (typeof h.loginExpiresAt === 'number') {
     if (h.loginExpiresAt <= now) return verdict('login_dead', `כניסה מתה (פגה ב-${ddmm(h.loginExpiresAt)})`);
     if (h.loginExpiresAt - now <= c.loginMarginMs) return verdict('login_ending', `הכניסה פגה בעוד ${heHours(h.loginExpiresAt - now)}`);
@@ -110,8 +124,7 @@ function loginTests(h, now, c) {
 }
 
 function weeklyTests(h, weekly, now, c) {
-  if (h.loginState === 'unknown') return verdict('not_measured', 'לא נמדד: קריאת ה-Keychain נכשלה');
-  if (!weekly) return verdict('not_measured', `לא נמדד: ${unknownWhy(h, now, c.freshMs)}`);
+  if (!weekly) return verdict('not_measured', unknownWhy(h, now, c.freshMs));
   if (!(100 - weekly.percent > c.floorPct)) return verdict('floor', `נשאר אחוז או פחות (${pct(weekly.percent)})`);
   return null;
 }
@@ -126,11 +139,11 @@ function evaluate(h, now, c) {
   const fableWindow = usable(h.fableWindow, now, c.freshMs);
   const fiveHour = usable(h.fiveHour, now, c.freshMs);
   const roles = { main: !h.roles || h.roles.main !== false, fable: !h.roles || h.roles.fable !== false };
-  const common = loginTests(h, now, c) || weeklyTests(h, weekly, now, c);
+  const common = loginTests(h, now, c, weekly) || weeklyTests(h, weekly, now, c);
   const five = fiveHourTest(fiveHour);
 
   let main;
-  if (!roles.main) main = verdict('role', 'מחוץ לסבב הכללי');
+  if (!roles.main) main = verdict('role', roles.fable ? 'מחוץ לסבב הכללי; משתתף רק כיעד לעבודה שצריכה Fable' : 'מחוץ לסבב הכללי');
   else main = common || five || verdict(null);
 
   let fable;

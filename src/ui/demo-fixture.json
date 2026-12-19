@@ -24,7 +24,7 @@
         "stateReason": null,
         "accessExpiresAt": 1797728400000,
         "invalidSince": null,
-        "loginExpiresAt": 1799524800000,
+        "loginExpiresAt": 1798333200000,
         "users": [],
         "sessionCount": 3
        },
@@ -37,7 +37,7 @@
         "stateReason": null,
         "accessExpiresAt": 1797728400000,
         "invalidSince": null,
-        "loginExpiresAt": 1799524800000,
+        "loginExpiresAt": 1798333200000,
         "users": [],
         "sessionCount": 0
        }
@@ -2234,6 +2234,330 @@
      "lastTickAt": 1797710280000
     },
     "mode": "route",
+    "computed": {
+     "v": 1,
+     "tickAt": 1797710280000,
+     "decidedAt": 1797699600000,
+     "main": {
+      "home": "shared",
+      "dir": null,
+      "accountKey": "6f1c2a90-3b1e-4d6a-9a52-0c2f7d1e8b41",
+      "email": "account1@example.com",
+      "rule": "soonest_reset",
+      "weekly": {
+       "percent": 71,
+       "resetsAt": 1797973200000,
+       "at": 1797710220000
+      },
+      "fableWindow": {
+       "percent": 99.4,
+       "resetsAt": 1797951600000,
+       "at": 1797710220000
+      },
+      "since": 1797699600000
+     },
+     "fable": {
+      "home": "quds2",
+      "dir": "/Users/home/.claude-envs/quds2",
+      "accountKey": "b308d6e8-71c4-4f0e-8d2b-5a9e3c6f1a07",
+      "email": "account2@example.com",
+      "rule": "soonest_fable_reset",
+      "weekly": {
+       "percent": 52.5,
+       "resetsAt": 1798077600000,
+       "at": 1797710160000
+      },
+      "fableWindow": {
+       "percent": 61,
+       "resetsAt": 1798077600000,
+       "at": 1797710160000
+      },
+      "since": 1797699600000
+     },
+     "next": {
+      "at": 1797973200000,
+      "reason": "main_resets",
+      "then": {
+       "home": "work2",
+       "email": "account7@example.com"
+      }
+     },
+     "candidates": [
+      {
+       "dir": null,
+       "roles": {
+        "main": true,
+        "fable": true
+       },
+       "loginState": "ok",
+       "loginExpiresAt": 1799438400000,
+       "weekly": {
+        "percent": 71,
+        "resetsAt": 1797973200000,
+        "at": 1797710220000
+       },
+       "fableWindow": {
+        "percent": 99.4,
+        "resetsAt": 1797951600000,
+        "at": 1797710220000
+       },
+       "fiveHour": {
+        "percent": 42.5,
+        "resetsAt": 1797718440000,
+        "at": 1797710220000
+       },
+       "home": "shared",
+       "accountKey": "6f1c2a90-3b1e-4d6a-9a52-0c2f7d1e8b41",
+       "email": "account1@example.com",
+       "main": {
+        "eligible": true,
+        "reason": null,
+        "reasonText": null
+       },
+       "fable": {
+        "eligible": false,
+        "reason": "fable_floor",
+        "reasonText": "נשאר אחוז או פחות מ-Fable (99.4% בשימוש)"
+       }
+      },
+      {
+       "dir": "/Users/home/.claude-envs/work2",
+       "roles": {
+        "main": true,
+        "fable": true
+       },
+       "loginState": "ok",
+       "loginExpiresAt": 1799438400000,
+       "weekly": {
+        "percent": 18,
+        "resetsAt": 1798002000000,
+        "at": 1797710220000
+       },
+       "fableWindow": {
+        "percent": 40,
+        "resetsAt": 1798142400000,
+        "at": 1797710220000
+       },
+       "fiveHour": {
+        "percent": 100,
+        "resetsAt": 1797716400000,
+        "at": 1797710220000
+       },
+       "home": "work2",
+       "accountKey": "a7",
+       "email": "account7@example.com",
+       "main": {
+        "eligible": false,
+        "reason": "five_hour",
+        "reasonText": "מוגבל ל-5 שעות עד 23:40"
+       },
+       "fable": {
+        "eligible": true,
+        "reason": null,
+        "reasonText": null
+       }
+      },
+      {
+       "dir": "/Users/home/.claude-envs/quds2",
+       "roles": {
+        "main": false,
+        "fable": true
+       },
+       "loginState": "ok",
+       "loginExpiresAt": 1799438400000,
+       "weekly": {
+        "percent": 52.5,
+        "resetsAt": 1798077600000,
+        "at": 1797710160000
+       },
+       "fableWindow": {
+        "percent": 61,
+        "resetsAt": 1798077600000,
+        "at": 1797710160000
+       },
+       "fiveHour": {
+        "percent": 8,
+        "resetsAt": 1797726000000,
+        "at": 1797710160000
+       },
+       "home": "quds2",
+       "accountKey": "b308d6e8-71c4-4f0e-8d2b-5a9e3c6f1a07",
+       "email": "account2@example.com",
+       "main": {
+        "eligible": false,
+        "reason": "role",
+        "reasonText": "מחוץ לסבב הכללי"
+       },
+       "fable": {
+        "eligible": true,
+        "reason": null,
+        "reasonText": null
+       }
+      },
+      {
+       "dir": "/Users/home/.claude-envs/work1",
+       "roles": {
+        "main": true,
+        "fable": true
+       },
+       "loginState": "ok",
+       "loginExpiresAt": 1799438400000,
+       "weekly": {
+        "percent": 99.3,
+        "resetsAt": 1797890400000,
+        "at": 1797710220000
+       },
+       "fableWindow": null,
+       "fiveHour": null,
+       "home": "work1",
+       "accountKey": "a6",
+       "email": "account6@example.com",
+       "main": {
+        "eligible": false,
+        "reason": "floor",
+        "reasonText": "נשאר אחוז או פחות (99.3% בשימוש)"
+       },
+       "fable": {
+        "eligible": false,
+        "reason": "no_fable_reading",
+        "reasonText": "אין קריאה של Fable"
+       }
+      },
+      {
+       "dir": "/Users/home/.claude-envs/night",
+       "roles": {
+        "main": true,
+        "fable": true
+       },
+       "loginState": "ok",
+       "loginExpiresAt": 1797728400000,
+       "weekly": {
+        "percent": 12,
+        "resetsAt": 1798228800000,
+        "at": 1797710220000
+       },
+       "fableWindow": {
+        "percent": 10,
+        "resetsAt": 1798228800000,
+        "at": 1797710220000
+       },
+       "fiveHour": null,
+       "home": "night",
+       "accountKey": "a8",
+       "email": "account8@example.com",
+       "main": {
+        "eligible": false,
+        "reason": "login_ending",
+        "reasonText": "הכניסה פגה בעוד 5 שעות"
+       },
+       "fable": {
+        "eligible": false,
+        "reason": "login_ending",
+        "reasonText": "הכניסה פגה בעוד 5 שעות"
+       }
+      },
+      {
+       "dir": "/Users/home/.claude-envs/quds1",
+       "roles": {
+        "main": true,
+        "fable": true
+       },
+       "loginState": "expired",
+       "loginExpiresAt": 1799438400000,
+       "weekly": null,
+       "fableWindow": null,
+       "fiveHour": null,
+       "home": "quds1",
+       "accountKey": "84284cfa-2d9b-4e31-b7a6-e1f05c9d3b28",
+       "email": "account3@example.com",
+       "main": {
+        "eligible": false,
+        "reason": "not_measured",
+        "reasonText": "לא נמדד: הקריאה האחרונה בת 9 שעות והטוקן פג"
+       },
+       "fable": {
+        "eligible": false,
+        "reason": "not_measured",
+        "reasonText": "לא נמדד: הקריאה האחרונה בת 9 שעות והטוקן פג"
+       }
+      },
+      {
+       "dir": "/Users/home/.claude-envs/netanel2",
+       "roles": {
+        "main": true,
+        "fable": true
+       },
+       "loginState": "invalid",
+       "loginExpiresAt": 1797451200000,
+       "weekly": null,
+       "fableWindow": null,
+       "fiveHour": null,
+       "home": "netanel2",
+       "accountKey": "c9e4a7b2-5f13-4a8d-9e60-3b7d2c1f8e95",
+       "email": "account4@example.com",
+       "main": {
+        "eligible": false,
+        "reason": "login_dead",
+        "reasonText": "כניסה מתה"
+       },
+       "fable": {
+        "eligible": false,
+        "reason": "login_dead",
+        "reasonText": "כניסה מתה"
+       }
+      },
+      {
+       "dir": "/Users/home/.claude-envs/spare",
+       "roles": {
+        "main": true,
+        "fable": true
+       },
+       "loginState": "no_login",
+       "loginExpiresAt": null,
+       "weekly": null,
+       "fableWindow": null,
+       "fiveHour": null,
+       "home": "spare",
+       "accountKey": null,
+       "email": null,
+       "main": {
+        "eligible": false,
+        "reason": "no_login",
+        "reasonText": "אין כניסה"
+       },
+       "fable": {
+        "eligible": false,
+        "reason": "no_login",
+        "reasonText": "אין כניסה"
+       }
+      }
+     ],
+     "parked": [
+      {
+       "vaultId": "elishevap10",
+       "email": null,
+       "accountKey": null,
+       "why": "אין בכספת פרטי כניסה"
+      },
+      {
+       "vaultId": "old-team",
+       "email": "account9@example.com",
+       "accountKey": "a9",
+       "why": "בכספת בלבד; claude-switch home add old-team ייתן לו בית"
+      }
+     ],
+     "alert": null,
+     "stayed": false,
+     "computedAt": 1797710400000
+    },
+    "health": {
+     "lastAttemptAt": 1797710280000,
+     "lastOkAt": 1797710280000,
+     "consecutiveFailures": 0,
+     "lastError": null,
+     "nextTryAt": 1797710580000,
+     "perHome": {}
+    },
     "error": null
    }
   }
@@ -2534,7 +2858,8 @@
       "text": "shared: נשאר אחוז או פחות; work2: מוגבל ל-5 שעות; quds1: לא נמדד; netanel2: כניסה מתה",
       "notifiedAt": 1797708900000
      },
-     "stayed": true
+     "stayed": true,
+     "fableNote": "אין כרגע חשבון שנשאר לו יותר מאחוז של Fable; עבודה שצריכה Fable מתחילה על shared ותיעצר במגבלה של Claude Code"
     },
     "fresh": true,
     "ageMs": 120000,
@@ -2543,6 +2868,917 @@
      "lastTickAt": 1797710280000
     },
     "mode": "swap",
+    "computed": {
+     "v": 1,
+     "tickAt": 1797710280000,
+     "decidedAt": 1797699600000,
+     "main": {
+      "home": "shared",
+      "dir": null,
+      "accountKey": "6f1c2a90-3b1e-4d6a-9a52-0c2f7d1e8b41",
+      "email": "account1@example.com",
+      "rule": "stay",
+      "weekly": {
+       "percent": 99.6,
+       "resetsAt": 1797973200000,
+       "at": 1797710220000
+      },
+      "fableWindow": {
+       "percent": 99.4,
+       "resetsAt": 1797951600000,
+       "at": 1797710220000
+      },
+      "since": 1797699600000
+     },
+     "fable": null,
+     "next": null,
+     "candidates": [
+      {
+       "dir": null,
+       "roles": {
+        "main": true,
+        "fable": true
+       },
+       "loginState": "ok",
+       "loginExpiresAt": 1799438400000,
+       "weekly": {
+        "percent": 99.6,
+        "resetsAt": 1797973200000,
+        "at": 1797710220000
+       },
+       "fableWindow": {
+        "percent": 99.4,
+        "resetsAt": 1797951600000,
+        "at": 1797710220000
+       },
+       "fiveHour": {
+        "percent": 42.5,
+        "resetsAt": 1797718440000,
+        "at": 1797710220000
+       },
+       "home": "shared",
+       "accountKey": "6f1c2a90-3b1e-4d6a-9a52-0c2f7d1e8b41",
+       "email": "account1@example.com",
+       "main": {
+        "eligible": false,
+        "reason": "floor",
+        "reasonText": "נשאר אחוז או פחות (99.6% בשימוש)"
+       },
+       "fable": {
+        "eligible": false,
+        "reason": "fable_floor",
+        "reasonText": "נשאר אחוז או פחות מ-Fable (99.4% בשימוש)"
+       }
+      },
+      {
+       "dir": "/Users/home/.claude-envs/work2",
+       "roles": {
+        "main": true,
+        "fable": true
+       },
+       "loginState": "ok",
+       "loginExpiresAt": 1799438400000,
+       "weekly": {
+        "percent": 18,
+        "resetsAt": 1798002000000,
+        "at": 1797710220000
+       },
+       "fableWindow": {
+        "percent": 40,
+        "resetsAt": 1798142400000,
+        "at": 1797710220000
+       },
+       "fiveHour": {
+        "percent": 100,
+        "resetsAt": 1797716400000,
+        "at": 1797710220000
+       },
+       "home": "work2",
+       "accountKey": "a7",
+       "email": "account7@example.com",
+       "main": {
+        "eligible": false,
+        "reason": "five_hour",
+        "reasonText": "מוגבל ל-5 שעות עד 23:40"
+       },
+       "fable": {
+        "eligible": false,
+        "reason": "fable_floor",
+        "reasonText": "נשאר אחוז או פחות מ-Fable"
+       }
+      },
+      {
+       "dir": "/Users/home/.claude-envs/quds2",
+       "roles": {
+        "main": false,
+        "fable": true
+       },
+       "loginState": "ok",
+       "loginExpiresAt": 1799438400000,
+       "weekly": {
+        "percent": 52.5,
+        "resetsAt": 1798077600000,
+        "at": 1797710160000
+       },
+       "fableWindow": {
+        "percent": 61,
+        "resetsAt": 1798077600000,
+        "at": 1797710160000
+       },
+       "fiveHour": {
+        "percent": 8,
+        "resetsAt": 1797726000000,
+        "at": 1797710160000
+       },
+       "home": "quds2",
+       "accountKey": "b308d6e8-71c4-4f0e-8d2b-5a9e3c6f1a07",
+       "email": "account2@example.com",
+       "main": {
+        "eligible": false,
+        "reason": "role",
+        "reasonText": "מחוץ לסבב הכללי"
+       },
+       "fable": {
+        "eligible": false,
+        "reason": "fable_floor",
+        "reasonText": "נשאר אחוז או פחות מ-Fable"
+       }
+      },
+      {
+       "dir": "/Users/home/.claude-envs/work1",
+       "roles": {
+        "main": true,
+        "fable": true
+       },
+       "loginState": "ok",
+       "loginExpiresAt": 1799438400000,
+       "weekly": {
+        "percent": 99.3,
+        "resetsAt": 1797890400000,
+        "at": 1797710220000
+       },
+       "fableWindow": null,
+       "fiveHour": null,
+       "home": "work1",
+       "accountKey": "a6",
+       "email": "account6@example.com",
+       "main": {
+        "eligible": false,
+        "reason": "floor",
+        "reasonText": "נשאר אחוז או פחות (99.3% בשימוש)"
+       },
+       "fable": {
+        "eligible": false,
+        "reason": "no_fable_reading",
+        "reasonText": "אין קריאה של Fable"
+       }
+      },
+      {
+       "dir": "/Users/home/.claude-envs/night",
+       "roles": {
+        "main": true,
+        "fable": true
+       },
+       "loginState": "ok",
+       "loginExpiresAt": 1797728400000,
+       "weekly": {
+        "percent": 12,
+        "resetsAt": 1798228800000,
+        "at": 1797710220000
+       },
+       "fableWindow": {
+        "percent": 10,
+        "resetsAt": 1798228800000,
+        "at": 1797710220000
+       },
+       "fiveHour": null,
+       "home": "night",
+       "accountKey": "a8",
+       "email": "account8@example.com",
+       "main": {
+        "eligible": false,
+        "reason": "login_ending",
+        "reasonText": "הכניסה פגה בעוד 5 שעות"
+       },
+       "fable": {
+        "eligible": false,
+        "reason": "login_ending",
+        "reasonText": "הכניסה פגה בעוד 5 שעות"
+       }
+      },
+      {
+       "dir": "/Users/home/.claude-envs/quds1",
+       "roles": {
+        "main": true,
+        "fable": true
+       },
+       "loginState": "expired",
+       "loginExpiresAt": 1799438400000,
+       "weekly": null,
+       "fableWindow": null,
+       "fiveHour": null,
+       "home": "quds1",
+       "accountKey": "84284cfa-2d9b-4e31-b7a6-e1f05c9d3b28",
+       "email": "account3@example.com",
+       "main": {
+        "eligible": false,
+        "reason": "not_measured",
+        "reasonText": "לא נמדד: הקריאה האחרונה בת 9 שעות והטוקן פג"
+       },
+       "fable": {
+        "eligible": false,
+        "reason": "not_measured",
+        "reasonText": "לא נמדד: הקריאה האחרונה בת 9 שעות והטוקן פג"
+       }
+      },
+      {
+       "dir": "/Users/home/.claude-envs/netanel2",
+       "roles": {
+        "main": true,
+        "fable": true
+       },
+       "loginState": "invalid",
+       "loginExpiresAt": 1797451200000,
+       "weekly": null,
+       "fableWindow": null,
+       "fiveHour": null,
+       "home": "netanel2",
+       "accountKey": "c9e4a7b2-5f13-4a8d-9e60-3b7d2c1f8e95",
+       "email": "account4@example.com",
+       "main": {
+        "eligible": false,
+        "reason": "login_dead",
+        "reasonText": "כניסה מתה"
+       },
+       "fable": {
+        "eligible": false,
+        "reason": "login_dead",
+        "reasonText": "כניסה מתה"
+       }
+      },
+      {
+       "dir": "/Users/home/.claude-envs/spare",
+       "roles": {
+        "main": true,
+        "fable": true
+       },
+       "loginState": "no_login",
+       "loginExpiresAt": null,
+       "weekly": null,
+       "fableWindow": null,
+       "fiveHour": null,
+       "home": "spare",
+       "accountKey": null,
+       "email": null,
+       "main": {
+        "eligible": false,
+        "reason": "no_login",
+        "reasonText": "אין כניסה"
+       },
+       "fable": {
+        "eligible": false,
+        "reason": "no_login",
+        "reasonText": "אין כניסה"
+       }
+      }
+     ],
+     "parked": [
+      {
+       "vaultId": "elishevap10",
+       "email": null,
+       "accountKey": null,
+       "why": "אין בכספת פרטי כניסה"
+      },
+      {
+       "vaultId": "old-team",
+       "email": "account9@example.com",
+       "accountKey": "a9",
+       "why": "בכספת בלבד; claude-switch home add old-team ייתן לו בית"
+      }
+     ],
+     "alert": {
+      "since": 1797708900000,
+      "text": "shared: נשאר אחוז או פחות; work2: מוגבל ל-5 שעות; quds1: לא נמדד; netanel2: כניסה מתה",
+      "notifiedAt": 1797708900000
+     },
+     "stayed": true,
+     "fableNote": "אין כרגע חשבון שנשאר לו יותר מאחוז של Fable; עבודה שצריכה Fable מתחילה על shared ותיעצר במגבלה של Claude Code",
+     "computedAt": 1797710400000
+    },
+    "health": {
+     "lastAttemptAt": 1797710280000,
+     "lastOkAt": 1797710280000,
+     "consecutiveFailures": 0,
+     "lastError": null,
+     "nextTryAt": 1797710580000,
+     "perHome": {}
+    },
+    "error": null
+   }
+  },
+  "0116": {
+   "policy": {
+    "route": {
+     "v": 1,
+     "tickAt": 1797710160000,
+     "decidedAt": 1797699600000,
+     "main": {
+      "home": "work2",
+      "dir": "/Users/home/.claude-envs/work2",
+      "accountKey": "a7",
+      "email": "account7@example.com",
+      "rule": "stay",
+      "weekly": null,
+      "fableWindow": {
+       "percent": 40,
+       "resetsAt": 1798142400000,
+       "at": 1797710220000
+      },
+      "since": 1797678000000
+     },
+     "fable": null,
+     "next": null,
+     "candidates": [
+      {
+       "dir": null,
+       "roles": {
+        "main": true,
+        "fable": true
+       },
+       "loginState": "ok",
+       "loginExpiresAt": 1799438400000,
+       "weekly": null,
+       "fableWindow": null,
+       "fiveHour": null,
+       "home": "shared",
+       "accountKey": "6f1c2a90-3b1e-4d6a-9a52-0c2f7d1e8b41",
+       "email": "account1@example.com",
+       "main": {
+        "eligible": false,
+        "reason": "not_measured",
+        "reasonText": "לא נמדד: קריאת ה-Keychain נכשלה"
+       },
+       "fable": {
+        "eligible": false,
+        "reason": "fable_floor",
+        "reasonText": "נשאר אחוז או פחות מ-Fable (99.4% בשימוש)"
+       }
+      },
+      {
+       "dir": "/Users/home/.claude-envs/work2",
+       "roles": {
+        "main": true,
+        "fable": true
+       },
+       "loginState": "ok",
+       "loginExpiresAt": 1799438400000,
+       "weekly": null,
+       "fableWindow": null,
+       "fiveHour": null,
+       "home": "work2",
+       "accountKey": "a7",
+       "email": "account7@example.com",
+       "main": {
+        "eligible": false,
+        "reason": "five_hour",
+        "reasonText": "מוגבל ל-5 שעות עד 23:40"
+       },
+       "fable": {
+        "eligible": false,
+        "reason": "not_measured",
+        "reasonText": "לא נמדד: קריאת ה-Keychain נכשלה"
+       }
+      },
+      {
+       "dir": "/Users/home/.claude-envs/quds2",
+       "roles": {
+        "main": false,
+        "fable": true
+       },
+       "loginState": "ok",
+       "loginExpiresAt": 1799438400000,
+       "weekly": null,
+       "fableWindow": null,
+       "fiveHour": null,
+       "home": "quds2",
+       "accountKey": "b308d6e8-71c4-4f0e-8d2b-5a9e3c6f1a07",
+       "email": "account2@example.com",
+       "main": {
+        "eligible": false,
+        "reason": "role",
+        "reasonText": "מחוץ לסבב הכללי"
+       },
+       "fable": {
+        "eligible": false,
+        "reason": "not_measured",
+        "reasonText": "לא נמדד: קריאת ה-Keychain נכשלה"
+       }
+      },
+      {
+       "dir": "/Users/home/.claude-envs/work1",
+       "roles": {
+        "main": true,
+        "fable": true
+       },
+       "loginState": "ok",
+       "loginExpiresAt": 1799438400000,
+       "weekly": null,
+       "fableWindow": null,
+       "fiveHour": null,
+       "home": "work1",
+       "accountKey": "a6",
+       "email": "account6@example.com",
+       "main": {
+        "eligible": false,
+        "reason": "floor",
+        "reasonText": "נשאר אחוז או פחות (99.3% בשימוש)"
+       },
+       "fable": {
+        "eligible": false,
+        "reason": "no_fable_reading",
+        "reasonText": "אין קריאה של Fable"
+       }
+      },
+      {
+       "dir": "/Users/home/.claude-envs/night",
+       "roles": {
+        "main": true,
+        "fable": true
+       },
+       "loginState": "ok",
+       "loginExpiresAt": 1797728400000,
+       "weekly": null,
+       "fableWindow": null,
+       "fiveHour": null,
+       "home": "night",
+       "accountKey": "a8",
+       "email": "account8@example.com",
+       "main": {
+        "eligible": false,
+        "reason": "login_ending",
+        "reasonText": "הכניסה פגה בעוד 5 שעות"
+       },
+       "fable": {
+        "eligible": false,
+        "reason": "login_ending",
+        "reasonText": "הכניסה פגה בעוד 5 שעות"
+       }
+      },
+      {
+       "dir": "/Users/home/.claude-envs/quds1",
+       "roles": {
+        "main": true,
+        "fable": true
+       },
+       "loginState": "expired",
+       "loginExpiresAt": 1799438400000,
+       "weekly": null,
+       "fableWindow": null,
+       "fiveHour": null,
+       "home": "quds1",
+       "accountKey": "84284cfa-2d9b-4e31-b7a6-e1f05c9d3b28",
+       "email": "account3@example.com",
+       "main": {
+        "eligible": false,
+        "reason": "not_measured",
+        "reasonText": "לא נמדד: קריאת ה-Keychain נכשלה"
+       },
+       "fable": {
+        "eligible": false,
+        "reason": "not_measured",
+        "reasonText": "לא נמדד: הקריאה האחרונה בת 9 שעות והטוקן פג"
+       }
+      },
+      {
+       "dir": "/Users/home/.claude-envs/netanel2",
+       "roles": {
+        "main": true,
+        "fable": true
+       },
+       "loginState": "invalid",
+       "loginExpiresAt": 1797451200000,
+       "weekly": null,
+       "fableWindow": null,
+       "fiveHour": null,
+       "home": "netanel2",
+       "accountKey": "c9e4a7b2-5f13-4a8d-9e60-3b7d2c1f8e95",
+       "email": "account4@example.com",
+       "main": {
+        "eligible": false,
+        "reason": "login_dead",
+        "reasonText": "כניסה מתה"
+       },
+       "fable": {
+        "eligible": false,
+        "reason": "login_dead",
+        "reasonText": "כניסה מתה"
+       }
+      },
+      {
+       "dir": "/Users/home/.claude-envs/spare",
+       "roles": {
+        "main": true,
+        "fable": true
+       },
+       "loginState": "no_login",
+       "loginExpiresAt": null,
+       "weekly": null,
+       "fableWindow": null,
+       "fiveHour": null,
+       "home": "spare",
+       "accountKey": null,
+       "email": null,
+       "main": {
+        "eligible": false,
+        "reason": "no_login",
+        "reasonText": "אין כניסה"
+       },
+       "fable": {
+        "eligible": false,
+        "reason": "no_login",
+        "reasonText": "אין כניסה"
+       }
+      }
+     ],
+     "parked": [
+      {
+       "vaultId": "elishevap10",
+       "email": null,
+       "accountKey": null,
+       "why": "אין בכספת פרטי כניסה"
+      },
+      {
+       "vaultId": "old-team",
+       "email": "account9@example.com",
+       "accountKey": "a9",
+       "why": "בכספת בלבד; claude-switch home add old-team ייתן לו בית"
+      }
+     ],
+     "alert": {
+      "since": 1797710160000,
+      "text": "כל הבתים: קריאת ה-Keychain נכשלה",
+      "notifiedAt": 1797710160000
+     },
+     "stayed": true,
+     "fableNote": "אין כרגע חשבון שנשאר לו יותר מאחוז של Fable"
+    },
+    "fresh": true,
+    "ageMs": 240000,
+    "service": {
+     "installed": true,
+     "lastTickAt": 1797710160000
+    },
+    "mode": "route",
+    "computed": {
+     "v": 1,
+     "tickAt": 1797710280000,
+     "decidedAt": 1797699600000,
+     "main": {
+      "home": "shared",
+      "dir": null,
+      "accountKey": "6f1c2a90-3b1e-4d6a-9a52-0c2f7d1e8b41",
+      "email": "account1@example.com",
+      "rule": "soonest_reset",
+      "weekly": {
+       "percent": 71,
+       "resetsAt": 1797973200000,
+       "at": 1797710220000
+      },
+      "fableWindow": {
+       "percent": 99.4,
+       "resetsAt": 1797951600000,
+       "at": 1797710220000
+      },
+      "since": 1797699600000
+     },
+     "fable": {
+      "home": "quds2",
+      "dir": "/Users/home/.claude-envs/quds2",
+      "accountKey": "b308d6e8-71c4-4f0e-8d2b-5a9e3c6f1a07",
+      "email": "account2@example.com",
+      "rule": "soonest_fable_reset",
+      "weekly": {
+       "percent": 52.5,
+       "resetsAt": 1798077600000,
+       "at": 1797710160000
+      },
+      "fableWindow": {
+       "percent": 61,
+       "resetsAt": 1798077600000,
+       "at": 1797710160000
+      },
+      "since": 1797699600000
+     },
+     "next": {
+      "at": 1797973200000,
+      "reason": "main_resets",
+      "then": {
+       "home": "work2",
+       "email": "account7@example.com"
+      }
+     },
+     "candidates": [
+      {
+       "dir": null,
+       "roles": {
+        "main": true,
+        "fable": true
+       },
+       "loginState": "ok",
+       "loginExpiresAt": 1799438400000,
+       "weekly": {
+        "percent": 71,
+        "resetsAt": 1797973200000,
+        "at": 1797710220000
+       },
+       "fableWindow": {
+        "percent": 99.4,
+        "resetsAt": 1797951600000,
+        "at": 1797710220000
+       },
+       "fiveHour": {
+        "percent": 42.5,
+        "resetsAt": 1797718440000,
+        "at": 1797710220000
+       },
+       "home": "shared",
+       "accountKey": "6f1c2a90-3b1e-4d6a-9a52-0c2f7d1e8b41",
+       "email": "account1@example.com",
+       "main": {
+        "eligible": true,
+        "reason": null,
+        "reasonText": null
+       },
+       "fable": {
+        "eligible": false,
+        "reason": "fable_floor",
+        "reasonText": "נשאר אחוז או פחות מ-Fable (99.4% בשימוש)"
+       }
+      },
+      {
+       "dir": "/Users/home/.claude-envs/work2",
+       "roles": {
+        "main": true,
+        "fable": true
+       },
+       "loginState": "ok",
+       "loginExpiresAt": 1799438400000,
+       "weekly": {
+        "percent": 18,
+        "resetsAt": 1798002000000,
+        "at": 1797710220000
+       },
+       "fableWindow": {
+        "percent": 40,
+        "resetsAt": 1798142400000,
+        "at": 1797710220000
+       },
+       "fiveHour": {
+        "percent": 100,
+        "resetsAt": 1797716400000,
+        "at": 1797710220000
+       },
+       "home": "work2",
+       "accountKey": "a7",
+       "email": "account7@example.com",
+       "main": {
+        "eligible": false,
+        "reason": "five_hour",
+        "reasonText": "מוגבל ל-5 שעות עד 23:40"
+       },
+       "fable": {
+        "eligible": true,
+        "reason": null,
+        "reasonText": null
+       }
+      },
+      {
+       "dir": "/Users/home/.claude-envs/quds2",
+       "roles": {
+        "main": false,
+        "fable": true
+       },
+       "loginState": "ok",
+       "loginExpiresAt": 1799438400000,
+       "weekly": {
+        "percent": 52.5,
+        "resetsAt": 1798077600000,
+        "at": 1797710160000
+       },
+       "fableWindow": {
+        "percent": 61,
+        "resetsAt": 1798077600000,
+        "at": 1797710160000
+       },
+       "fiveHour": {
+        "percent": 8,
+        "resetsAt": 1797726000000,
+        "at": 1797710160000
+       },
+       "home": "quds2",
+       "accountKey": "b308d6e8-71c4-4f0e-8d2b-5a9e3c6f1a07",
+       "email": "account2@example.com",
+       "main": {
+        "eligible": false,
+        "reason": "role",
+        "reasonText": "מחוץ לסבב הכללי"
+       },
+       "fable": {
+        "eligible": true,
+        "reason": null,
+        "reasonText": null
+       }
+      },
+      {
+       "dir": "/Users/home/.claude-envs/work1",
+       "roles": {
+        "main": true,
+        "fable": true
+       },
+       "loginState": "ok",
+       "loginExpiresAt": 1799438400000,
+       "weekly": {
+        "percent": 99.3,
+        "resetsAt": 1797890400000,
+        "at": 1797710220000
+       },
+       "fableWindow": null,
+       "fiveHour": null,
+       "home": "work1",
+       "accountKey": "a6",
+       "email": "account6@example.com",
+       "main": {
+        "eligible": false,
+        "reason": "floor",
+        "reasonText": "נשאר אחוז או פחות (99.3% בשימוש)"
+       },
+       "fable": {
+        "eligible": false,
+        "reason": "no_fable_reading",
+        "reasonText": "אין קריאה של Fable"
+       }
+      },
+      {
+       "dir": "/Users/home/.claude-envs/night",
+       "roles": {
+        "main": true,
+        "fable": true
+       },
+       "loginState": "ok",
+       "loginExpiresAt": 1797728400000,
+       "weekly": {
+        "percent": 12,
+        "resetsAt": 1798228800000,
+        "at": 1797710220000
+       },
+       "fableWindow": {
+        "percent": 10,
+        "resetsAt": 1798228800000,
+        "at": 1797710220000
+       },
+       "fiveHour": null,
+       "home": "night",
+       "accountKey": "a8",
+       "email": "account8@example.com",
+       "main": {
+        "eligible": false,
+        "reason": "login_ending",
+        "reasonText": "הכניסה פגה בעוד 5 שעות"
+       },
+       "fable": {
+        "eligible": false,
+        "reason": "login_ending",
+        "reasonText": "הכניסה פגה בעוד 5 שעות"
+       }
+      },
+      {
+       "dir": "/Users/home/.claude-envs/quds1",
+       "roles": {
+        "main": true,
+        "fable": true
+       },
+       "loginState": "expired",
+       "loginExpiresAt": 1799438400000,
+       "weekly": null,
+       "fableWindow": null,
+       "fiveHour": null,
+       "home": "quds1",
+       "accountKey": "84284cfa-2d9b-4e31-b7a6-e1f05c9d3b28",
+       "email": "account3@example.com",
+       "main": {
+        "eligible": false,
+        "reason": "not_measured",
+        "reasonText": "לא נמדד: הקריאה האחרונה בת 9 שעות והטוקן פג"
+       },
+       "fable": {
+        "eligible": false,
+        "reason": "not_measured",
+        "reasonText": "לא נמדד: הקריאה האחרונה בת 9 שעות והטוקן פג"
+       }
+      },
+      {
+       "dir": "/Users/home/.claude-envs/netanel2",
+       "roles": {
+        "main": true,
+        "fable": true
+       },
+       "loginState": "invalid",
+       "loginExpiresAt": 1797451200000,
+       "weekly": null,
+       "fableWindow": null,
+       "fiveHour": null,
+       "home": "netanel2",
+       "accountKey": "c9e4a7b2-5f13-4a8d-9e60-3b7d2c1f8e95",
+       "email": "account4@example.com",
+       "main": {
+        "eligible": false,
+        "reason": "login_dead",
+        "reasonText": "כניסה מתה"
+       },
+       "fable": {
+        "eligible": false,
+        "reason": "login_dead",
+        "reasonText": "כניסה מתה"
+       }
+      },
+      {
+       "dir": "/Users/home/.claude-envs/spare",
+       "roles": {
+        "main": true,
+        "fable": true
+       },
+       "loginState": "no_login",
+       "loginExpiresAt": null,
+       "weekly": null,
+       "fableWindow": null,
+       "fiveHour": null,
+       "home": "spare",
+       "accountKey": null,
+       "email": null,
+       "main": {
+        "eligible": false,
+        "reason": "no_login",
+        "reasonText": "אין כניסה"
+       },
+       "fable": {
+        "eligible": false,
+        "reason": "no_login",
+        "reasonText": "אין כניסה"
+       }
+      }
+     ],
+     "parked": [
+      {
+       "vaultId": "elishevap10",
+       "email": null,
+       "accountKey": null,
+       "why": "אין בכספת פרטי כניסה"
+      },
+      {
+       "vaultId": "old-team",
+       "email": "account9@example.com",
+       "accountKey": "a9",
+       "why": "בכספת בלבד; claude-switch home add old-team ייתן לו בית"
+      }
+     ],
+     "alert": null,
+     "stayed": false,
+     "computedAt": 1797710400000
+    },
+    "health": {
+     "lastAttemptAt": 1797710160000,
+     "lastOkAt": 1797707580000,
+     "consecutiveFailures": 2,
+     "lastError": {
+      "at": 1797710160000,
+      "stage": "keychain",
+      "text": "security: User interaction is not allowed."
+     },
+     "nextTryAt": 1797710460000,
+     "perHome": {
+      "shared": {
+       "lastReadOkAt": 1797707580000,
+       "lastReadError": {
+        "at": 1797710160000,
+        "what": "keychain"
+       },
+       "retryAt": 1797710460000
+      },
+      "quds2": {
+       "lastReadOkAt": 1797707580000,
+       "lastReadError": {
+        "at": 1797710160000,
+        "what": "keychain"
+       },
+       "retryAt": 1797710460000
+      },
+      "work2": {
+       "lastReadOkAt": 1797710040000,
+       "lastReadError": null,
+       "retryAt": null
+      }
+     }
+    },
     "error": null
    }
   },

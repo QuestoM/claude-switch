@@ -315,7 +315,11 @@ test('mergeWindows: provenance rules', () => {
   assert.strictEqual(w.percent, 5);
 
   w = accounts.mergeWindows([m(60, 3, 'sample'), m(55, 8, 'measured')], now)[0];
-  assert.strictEqual(w.percent, 60, 'a fresh sample newer than a measurement wins');
+  assert.strictEqual(w.percent, 55, 'a fresh measurement keeps the headline over a newer sample');
+  assert.strictEqual(w.provenance, 'measured');
+
+  w = accounts.mergeWindows([m(60, 3, 'sample'), m(55, 40, 'measured')], now)[0];
+  assert.strictEqual(w.percent, 60, 'a sample stands in only when no measurement is under 30 minutes old');
   assert.strictEqual(w.provenance, 'sample');
 
   w = accounts.mergeWindows([m(5, 28 * 60, 'estimate', { resetsAt: now - H })], now)[0];
@@ -392,44 +396,52 @@ test('collect (native): grouping by uuid, logins, states, estimates', async () =
   ok('collect: one account per uuid, vault labels grouped, states, estimate past reset = unknown');
 });
 
-test('collect: status-line samples attributed by config dir and activation', async () => {
+test('collect: status-line samples attributed by the session-owner record of the transcript', async () => {
   resetState();
   const now = Date.now();
-  writeVault(now, (v) => {
-    vault.getAccount(v, 'charediblog').lastActivatedAt = now - 2 * H;
-  });
+  writeVault(now);
   mkdirp(cfg.rateDir);
   const rs = Math.round((now + 3 * 24 * H) / 1000);
   const sample = (sid, ppid, pct, ts) => fs.writeFileSync(path.join(cfg.rateDir, `${sid}.json`), JSON.stringify({ ts, session_id: sid, ppid, five_hour: null, seven_day: { used_percentage: pct, resets_at: rs } }));
   const sess = (dir, pid, sid, startedAt) => fs.writeFileSync(path.join(dir, 'sessions', `${pid}.json`), JSON.stringify({ pid, sessionId: sid, cwd: '/x/p1', startedAt }));
-  const transcript = (dir, sid, mtime) => {
+  const ORG = { A: 'a0a0a0a0-0000-4000-8000-00000000000a', B: 'b0b0b0b0-0000-4000-8000-00000000000b', Q: 'c0c0c0c0-0000-4000-8000-00000000000c' };
+  const transcript = (dir, sid, mtime, owner, extra = []) => {
     const p = path.join(dir, 'projects', 'p1', `${sid}.jsonl`);
-    fs.writeFileSync(p, '{}\n');
+    const lines = [JSON.stringify({ type: 'attachment', attachment: { type: 'credential_org', organizationUuid: owner ? owner[1] : ORG.A } })];
+    if (owner) lines.push(JSON.stringify({ type: 'session-owner', accountUuid: owner[0], organizationUuid: owner[1], via: 'login', sessionId: sid }));
+    lines.push(...extra, '{}');
+    fs.writeFileSync(p, lines.join('\n') + '\n');
     fs.utimesSync(p, mtime / 1000, mtime / 1000);
   };
   const shDir = path.join(home, '.claude');
   const q2Dir = path.join(home, '.claude-envs', 'quds2');
-  // s1: shared, born after activation, talked 2 min ago -> sample 91
-  sess(shDir, 101, 's1', now - H); transcript(shDir, 's1', now - 2 * 60000); sample('s1', 101, 91, now - 1000);
-  // s2: shared, born before activation, silent since -> previous login, ignored
-  sess(shDir, 102, 's2', now - 5 * H); transcript(shDir, 's2', now - 3 * H); sample('s2', 102, 23, now - 1000);
-  // s3: env quds2 session -> quds2's account, never the shared one
-  sess(q2Dir, 103, 's3', now - H); transcript(q2Dir, 's3', now - 60000); sample('s3', 103, 44, now - 500);
-  // s4: shared, born after activation but idle 40 min: file fresh, numbers old -> ignored
-  sess(shDir, 104, 's4', now - H); transcript(shDir, 's4', now - 40 * 60000); sample('s4', 104, 50, now - 200);
-  // s5: no session file anywhere -> cannot attribute, ignored
+  // s1: in the shared dir (logged in as A now) but owned by B -> B's account, never A's
+  sess(shDir, 101, 's1', now - H); transcript(shDir, 's1', now - 2 * 60000, [UUID_B, ORG.B]); sample('s1', 101, 91, now - 1000);
+  // s2: owned by A, silent for 3 h -> stale, dropped
+  sess(shDir, 102, 's2', now - 5 * H); transcript(shDir, 's2', now - 3 * H, [UUID_A, ORG.A]); sample('s2', 102, 23, now - 1000);
+  // s3: env quds2 session owned by Q
+  sess(q2Dir, 103, 's3', now - H); transcript(q2Dir, 's3', now - 60000, [UUID_Q, ORG.Q]); sample('s3', 103, 44, now - 500);
+  // s4: owned by A, idle 40 min: file fresh, numbers old -> dropped
+  sess(shDir, 104, 's4', now - H); transcript(shDir, 's4', now - 40 * 60000, [UUID_A, ORG.A]); sample('s4', 104, 50, now - 200);
+  // s5: no session file anywhere -> dropped
   sample('s5', 105, 77, now - 100);
+  // s6: fresh, in the shared dir, but no session-owner record -> dropped (never "the dir's login")
+  sess(shDir, 106, 's6', now - H); transcript(shDir, 's6', now - 60000, null); sample('s6', 106, 12, now - 100);
+  // s7: owned by B but moved to another organization through the chooser -> owner unknown, dropped
+  sess(shDir, 107, 's7', now - H); transcript(shDir, 's7', now - 30000, [UUID_B, ORG.B], [JSON.stringify({ type: 'attachment', attachment: { type: 'credential_org', organizationUuid: ORG.A } })]); sample('s7', 107, 66, now - 50);
 
   const { deps } = makeWorld(now);
   const data = await accounts.collect({ now, deps });
+  const b = win(findAcc(data, UUID_B), 'weekly_all');
+  assert.strictEqual(b && b.provenance, 'sample');
+  assert.strictEqual(b.percent, 91, 'the owner record decides, not the login in the dir');
+  assert.strictEqual(b.at, now - 2 * 60000, "age is the session's last transcript write");
   const a = win(findAcc(data, UUID_A), 'weekly_all');
-  assert.strictEqual(a.provenance, 'sample');
-  assert.strictEqual(a.percent, 91, 'only the adopted, recently active shared session counts');
-  assert.strictEqual(a.at, now - 2 * 60000, 'age is the session\'s last transcript write');
+  assert(!a || a.provenance !== 'sample', 'nothing filed under the dir\'s current account: ' + JSON.stringify(a));
   const q = win(findAcc(data, UUID_Q), 'weekly_all');
-  assert.strictEqual(q.percent, 44, 'env session sample goes to the env login account');
+  assert.strictEqual(q.percent, 44);
   assert.strictEqual(q.provenance, 'sample');
-  ok('collect: samples belong to the login whose dir runs the session; stale and pre-activation ones are dropped');
+  ok('collect: samples belong to the account of the session-owner record; no record, a moved session, stale ones dropped');
 });
 
 // --- measure (native) ------------------------------------------------------------
@@ -637,10 +649,10 @@ test('collect/measure with the COFOUNDER feed: its windows, no native fetch for 
   writeVault(now);
   const fcalls = [];
   const feedLogins = [
-    { name: 'shared', dir: path.join(home, '.claude'), env: false, account: UUID_A, label: 'chared@example.com', state: 'ok', measured_at: now - 5 * 60000, token_expires_at: now + 4 * H, has_refresh: true, windows: [{ kind: 'weekly_all', percent: 93.5, resets_at: now + 5 * 24 * H }, { kind: 'weekly_scoped:fable', percent: 100, resets_at: now + 5 * 24 * H }], users: [], switch_label: 'charediblog' },
-    { name: 'quds2', dir: path.join(home, '.claude-envs', 'quds2'), env: true, account: UUID_Q, label: 'quds@example.com', state: 'ok', measured_at: now - 20 * 60000, token_expires_at: now + 2 * H, has_refresh: true, windows: [{ kind: 'weekly_scoped:fable', percent: 25.5, resets_at: now + 6 * 24 * H }], users: ['donna'] },
-    { name: 'quds1', dir: path.join(home, '.claude-envs', 'quds1'), env: true, account: UUID_N, label: null, state: 'expired', measured_at: now - 3 * H, token_expires_at: now - H, has_refresh: true, windows: [{ kind: 'weekly_all', percent: 10, resets_at: now - 60000 }], users: [] },
-    { name: 'netanel2', dir: path.join(home, '.claude-envs', 'netanel2'), env: true, account: UUID_N, label: null, state: null, measured_at: null, token_expires_at: now + H, has_refresh: true, windows: [], users: [] },
+    { name: 'shared', dir: path.join(home, '.claude'), env: false, account: UUID_A, label: 'chared@example.com', state: 'ok', measured_at: now - 5 * 60000, token_expires_at: now + 4 * H, keychain: true, has_refresh: true, windows: [{ kind: 'weekly_all', percent: 93.5, resets_at: now + 5 * 24 * H }, { kind: 'weekly_scoped:fable', percent: 100, resets_at: now + 5 * 24 * H }], users: [], switch_label: 'charediblog' },
+    { name: 'quds2', dir: path.join(home, '.claude-envs', 'quds2'), env: true, account: UUID_Q, label: 'quds@example.com', state: 'ok', measured_at: now - 20 * 60000, token_expires_at: now + 2 * H, keychain: true, has_refresh: true, windows: [{ kind: 'weekly_scoped:fable', percent: 25.5, resets_at: now + 6 * 24 * H }], users: ['donna'] },
+    { name: 'quds1', dir: path.join(home, '.claude-envs', 'quds1'), env: true, account: UUID_N, label: null, state: 'expired', measured_at: now - 3 * H, token_expires_at: now - H, keychain: true, has_refresh: true, windows: [{ kind: 'weekly_all', percent: 10, resets_at: now - 60000 }], users: [] },
+    { name: 'netanel2', dir: path.join(home, '.claude-envs', 'netanel2'), env: true, account: UUID_N, label: null, state: null, measured_at: null, token_expires_at: now + H, keychain: true, has_refresh: true, windows: [], users: [] },
   ];
   const fake = {
     available: () => true,
@@ -881,7 +893,7 @@ test('loginExpiresAt: vault and native Keychain values, null through the feed; C
   assert(line.includes(`הכניסה עצמה פגה ב-${accounts.fmtLocal(now + 6 * 24 * H)}`), line);
   assert(!cliUsage.loginLine(findAcc(data, UUID_Q).logins[0], now).includes('הכניסה עצמה'), 'not printed beyond 14 days');
 
-  const fake = { available: () => true, call: async () => ({ ok: true, generated_at: now, logins: [{ name: 'quds2', env: true, dir: path.join(home, '.claude-envs', 'quds2'), account: UUID_Q, state: 'ok', measured_at: now, token_expires_at: now + H, has_refresh: true, windows: [], users: [] }] }) };
+  const fake = { available: () => true, call: async () => ({ ok: true, generated_at: now, logins: [{ name: 'quds2', env: true, dir: path.join(home, '.claude-envs', 'quds2'), account: UUID_Q, state: 'ok', measured_at: now, token_expires_at: now + H, keychain: true, has_refresh: true, windows: [], users: [] }] }) };
   const viaFeed = await accounts.collect({ now, deps: makeWorld(now, { cofounder: fake }).deps });
   assert.strictEqual(findAcc(viaFeed, UUID_Q).logins[0].loginExpiresAt, null, 'the feed does not carry it');
   ok('loginExpiresAt: vault blob, native Keychain blob, null via the feed; printed when within 14 days');
@@ -1149,7 +1161,7 @@ test('measure("all") never fans out a refresh, a probe or a retry', async () => 
     available: () => true,
     call: async (cmd, args) => {
       fcalls.push([cmd].concat(args || []));
-      if (cmd === 'accounts') return { ok: true, generated_at: now, logins: [{ name: 'quds1', env: true, dir: path.join(home, '.claude-envs', 'quds1'), account: UUID_N, state: 'expired', measured_at: now - H, token_expires_at: now - H, has_refresh: true, windows: [], users: [] }] };
+      if (cmd === 'accounts') return { ok: true, generated_at: now, logins: [{ name: 'quds1', env: true, dir: path.join(home, '.claude-envs', 'quds1'), account: UUID_N, state: 'expired', measured_at: now - H, token_expires_at: now - H, keychain: true, has_refresh: true, windows: [], users: [] }] };
       return { ok: true, results: [] };
     },
   };

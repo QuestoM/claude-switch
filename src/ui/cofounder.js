@@ -117,46 +117,146 @@ function toMillis(x) {
  * Run one feed command. Resolves the parsed JSON object (times in ms), or
  * {ok:false, error}. Never rejects. No shell; argv only.
  */
-function call(cmd, args = [], { timeoutMs = 15000, deps, env = null } = {}) {
+function parseOut(stdout) {
+  const text = String(stdout || '').trim();
+  if (!text) return null;
+  try {
+    return JSON.parse(text);
+  } catch (_) {
+    // The feed prints one object; take the last line if logs leaked in.
+    const last = text.split('\n').filter(Boolean).pop();
+    try {
+      return JSON.parse(last);
+    } catch (_) {
+      return null;
+    }
+  }
+}
+
+/**
+ * The feed in its own process group with pipes we own: on timeout the whole
+ * group is killed and the call resolves at once, even when a grandchild still
+ * holds the pipe (execFile would wait for the pipe to close). execFile-shaped.
+ */
+// Process groups started with killGroup that are still running; a CLI that is
+// about to exit kills them (killLiveGroups) so nothing outlives the tick.
+const liveGroups = new Set();
+function killLiveGroups(sig = 'SIGKILL') {
+  let n = 0;
+  for (const pid of liveGroups) {
+    try {
+      process.kill(-pid, sig);
+      n++;
+    } catch (_) {
+      /* gone */
+    }
+  }
+  liveGroups.clear();
+  return n;
+}
+
+function spawnGroup(bin, argv, opts, cb) {
+  let out = '';
+  let err = '';
+  let done = false;
+  const child = childProcess.spawn(bin, argv, { cwd: opts.cwd, env: opts.env, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
+  if (child.pid) liveGroups.add(child.pid);
+  child.on('exit', () => liveGroups.delete(child.pid));
+  const finish = (e) => {
+    if (done) return;
+    done = true;
+    clearTimeout(timer);
+    try {
+      child.stdout.destroy();
+      child.stderr.destroy();
+    } catch (_) {
+      /* closed */
+    }
+    child.unref();
+    cb(e, out, err);
+  };
+  const kill = (sig) => {
+    try {
+      process.kill(-child.pid, sig);
+    } catch (_) {
+      /* gone */
+    }
+  };
+  const timer = setTimeout(() => {
+    kill('SIGTERM');
+    setTimeout(() => kill('SIGKILL'), 3000).unref();
+    const e = new Error('timed out');
+    e.killed = true;
+    finish(e);
+  }, opts.timeout);
+  child.stdout.setEncoding('utf8');
+  child.stderr.setEncoding('utf8');
+  child.stdout.on('data', (x) => (out += x));
+  child.stderr.on('data', (x) => (err += x));
+  child.on('error', (e) => finish(e));
+  child.on('exit', (code) => {
+    // let the pipes drain briefly; a grandchild holding them cannot keep us waiting
+    setTimeout(() => {
+      if (code === 0) return finish(null);
+      const e = new Error(`exit ${code}`);
+      e.code = code;
+      finish(e);
+    }, 50).unref();
+  });
+}
+
+/**
+ * Run one feed command. Resolves the parsed JSON object (times in ms), or
+ * {ok:false, error}. Never rejects. No shell; argv only. Bounded: it resolves
+ * no later than timeoutMs + 2 s whatever the child does. killGroup: the feed
+ * runs in its own process group, killed as a whole on timeout (the policy's probe).
+ */
+function call(cmd, args = [], { timeoutMs = 15000, deps, env = null, killGroup = false } = {}) {
   const d = (deps && deps.dir !== undefined ? deps.dir : null) || dir();
-  const execFile = (deps && deps.execFile) || childProcess.execFile;
+  const injected = deps && deps.execFile;
+  const execFile = injected || (killGroup ? spawnGroup : childProcess.execFile);
   return new Promise((resolve) => {
     if (!d) return resolve({ ok: false, error: 'COFOUNDER dir not found' });
-    if (!(deps && deps.execFile) && !available()) return resolve({ ok: false, error: 'ops/switch_panel.py not found' });
+    if (!injected && !available()) return resolve({ ok: false, error: 'ops/switch_panel.py not found' });
     const argv = ['-m', 'ops.switch_panel', String(cmd)].concat((args || []).map(String));
+    let settled = false;
+    let child = null;
+    const settle = (v) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(hard);
+      resolve(v);
+    };
+    // execFile reports only once the pipes close; a grandchild holding them
+    // must not hold this call (or the process) for minutes.
+    const hard = setTimeout(() => {
+      try {
+        if (child && child.kill) child.kill('SIGKILL');
+      } catch (_) {
+        /* gone */
+      }
+      settle({ ok: false, error: `timed out after ${timeoutMs} ms (no exit)` });
+    }, timeoutMs + 2000);
     try {
-      execFile(
+      child = execFile(
         (deps && deps.python) || python(),
         argv,
         { cwd: d, timeout: timeoutMs, maxBuffer: 16 * 1024 * 1024, encoding: 'utf8', env: Object.assign({}, env || process.env) },
         (err, stdout, stderr) => {
-          const text = String(stdout || '').trim();
-          let parsed = null;
-          if (text) {
-            try {
-              parsed = JSON.parse(text);
-            } catch (_) {
-              // The feed prints one object; take the last line if logs leaked in.
-              const last = text.split('\n').filter(Boolean).pop();
-              try {
-                parsed = JSON.parse(last);
-              } catch (_) {
-                parsed = null;
-              }
-            }
-          }
-          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return resolve(toMillis(parsed));
+          const parsed = parseOut(stdout);
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return settle(toMillis(parsed));
           let why;
           if (err && err.killed) why = `timed out after ${timeoutMs} ms`;
           else if (err) why = `exit ${err.code != null ? err.code : '?'}: ${String(stderr || err.message || '').trim().split('\n').pop() || 'no output'}`;
           else why = 'feed printed no JSON object';
-          resolve({ ok: false, error: why.slice(0, 300) });
+          settle({ ok: false, error: why.slice(0, 300) });
         }
       );
+      if (child && child.stdin && !killGroup) child.stdin.end();
     } catch (e) {
-      resolve({ ok: false, error: String((e && e.message) || e).slice(0, 300) });
+      settle({ ok: false, error: String((e && e.message) || e).slice(0, 300) });
     }
   });
 }
 
-module.exports = { available, dir, call, toMillis, python, TIME_KEYS };
+module.exports = { available, dir, call, toMillis, python, TIME_KEYS, liveGroups, killLiveGroups };
