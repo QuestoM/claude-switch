@@ -654,19 +654,23 @@
       : null;
     return { red, diffs, health, noFile: !file, computedMain: (comp && comp.main) || null };
   }
-  /** Logins ending within `soonMs`, one per account and instant, named by a home before a vault entry. */
+  /**
+   * Logins ending within `soonMs`: one entry per account and login end. Ends within an hour of each
+   * other are one end (the COFOUNDER feed gives whole seconds, a vault blob milliseconds); the entry is
+   * named by a home login (shared or env) before a vault entry.
+   */
   function expiringLogins(accounts, now, soonMs) {
+    const HOUR = 3600 * 1000;
     const out = [];
-    const seen = new Set();
     for (const a of accounts || []) {
       const ls = (a.logins || []).slice().sort((x, y) => Number(x.kind === 'vault') - Number(y.kind === 'vault'));
+      const mine = [];
       for (const l of ls) {
         if (l.loginExpiresAt == null || l.loginExpiresAt <= now || l.loginExpiresAt - now > soonMs) continue;
-        const k = `${a.key}|${l.loginExpiresAt}`;
-        if (seen.has(k)) continue;
-        seen.add(k);
-        out.push({ id: l.id, label: l.label, kind: l.kind, at: l.loginExpiresAt });
+        if (mine.some((e) => Math.abs(e.at - l.loginExpiresAt) < HOUR)) continue;
+        mine.push({ id: l.id, label: l.label, kind: l.kind, at: l.loginExpiresAt, account: a.key });
       }
+      out.push(...mine);
     }
     return out.sort((x, y) => x.at - y.at);
   }

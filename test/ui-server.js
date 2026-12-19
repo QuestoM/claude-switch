@@ -679,6 +679,16 @@ async function main() {
     assert.strictEqual(soon.filter((x) => x.label === 'charediblog').length, 1, 'charediblog once');
     assert.strictEqual(soon.find((x) => x.label === 'charediblog').kind, 'shared', 'named by the home, not the vault entry');
     assert.ok(soon.some((x) => x.label === 'gmail-max'));
+    // real shape: the shared end from the feed in whole seconds, the vault entry's from the blob in ms
+    const realAcc = [{ key: 'u-office', logins: [
+      { id: 'vault:office', kind: 'vault', label: 'office', activeShared: true, loginExpiresAt: 1798382878412 },
+      { id: 'shared', kind: 'shared', label: 'office', activeShared: false, loginExpiresAt: 1798382878000 },
+      { id: 'env:quds1', kind: 'env', label: 'quds1', loginExpiresAt: 1798382878000 + 2 * 3600000 },
+    ] }, { key: 'u-other', logins: [{ id: 'env:netanel2', kind: 'env', label: 'netanel2', loginExpiresAt: 1798382878000 }] }];
+    const rs = L.expiringLogins(realAcc, 1798382878000 - 7 * 86400000, 14 * 86400000);
+    assert.strictEqual(rs.filter((x) => x.account === 'u-office' && Math.abs(x.at - 1798382878000) < 3600000).length, 1, 'seconds vs milliseconds: one entry');
+    assert.strictEqual(rs.find((x) => x.account === 'u-office' && x.at <= 1798382878412).id, 'shared', 'named by the home login');
+    assert.strictEqual(rs.length, 3, 'a later end of the same account, and another account at the same instant, stay separate');
     // the vault entry that is the live shared login folds into the shared line
     const folded = L.foldLogins(a1);
     assert.ok(!folded.some((l) => l.id === 'vault:charediblog'), 'no second line');
