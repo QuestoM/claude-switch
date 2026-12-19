@@ -1,11 +1,11 @@
 'use strict';
 
 /**
- * Transparent `claude` wrapper — the "don't make me type claude-switch run"
- * path. We install a shell function named `claude` into the user's shell rc so
- * that typing `claude` transparently becomes `claude-switch run -- ...`. The
- * user keeps their habit; they get unattended switching (kill + relaunch with
- * --continue on limit) for free.
+ * Transparent `claude` wrapper. We install a shell function named `claude`
+ * into the user's shell rc so that typing `claude` becomes
+ * `claude-switch exec -- ...`: the real binary, started in the home the route
+ * chose (SPEC 12.2). Older installs carry the `run` form (kill + relaunch on
+ * a limit); `status()` tells the two apart.
  *
  * The block is delimited by markers so uninstall is exact and reversible. A
  * guard env var (CLAUDE_SWITCH_ACTIVE) prevents any re-entry: the runner exports
@@ -39,13 +39,23 @@ function rcFile(shell = process.env.SHELL || '') {
   return path.join(home, '.zshrc');
 }
 
+/** The form a fresh install writes: `exec` in route mode (SPEC 12.2), else the old `run`. */
+function defaultForm() {
+  try {
+    return require('./config').config().mode === 'route' ? 'exec' : 'run';
+  } catch (_) {
+    return 'run';
+  }
+}
+
 /** The wrapper block. `claude` runs the real binary when already wrapped. */
-function block() {
+function block(form = defaultForm()) {
+  const verb = form === 'exec' ? 'exec' : 'run';
   return [
     BEGIN,
     'claude() {',
     `  if [ -n "$${GUARD}" ]; then command claude "$@"; return; fi`,
-    '  command claude-switch run -- "$@"',
+    `  command claude-switch ${verb} -- "$@"`,
     '}',
     END,
     '',
@@ -102,13 +112,27 @@ function uninstall(shell = process.env.SHELL) {
   return { rc, removed: true };
 }
 
+/** Which form an installed block has: 'exec' (route), 'run' (old swap loop), 'unknown', or null. */
+function blockForm(text) {
+  const start = String(text || '').indexOf(BEGIN);
+  if (start === -1) return null;
+  const end = text.indexOf(END, start);
+  const body = text.slice(start, end === -1 ? undefined : end);
+  if (/command claude-switch exec\b/.test(body)) return 'exec';
+  if (/command claude-switch run\b/.test(body)) return 'run';
+  return 'unknown';
+}
+
 function status(shell = process.env.SHELL) {
   const rc = rcFile(shell);
   let installed = false;
+  let form = null;
   try {
-    installed = hasBlock(fs.readFileSync(rc, 'utf8'));
+    const text = fs.readFileSync(rc, 'utf8');
+    installed = hasBlock(text);
+    form = blockForm(text);
   } catch (_) {}
-  return { rc, installed };
+  return { rc, installed, form };
 }
 
-module.exports = { install, uninstall, status, rcFile, block, withoutBlock, hasBlock, BEGIN, END, GUARD };
+module.exports = { install, uninstall, status, rcFile, block, blockForm, defaultForm, withoutBlock, hasBlock, BEGIN, END, GUARD };

@@ -11,7 +11,7 @@
  */
 (() => {
   const SCREENS = ['accounts', 'sessions', 'machine', 'free'];
-  const SECTIONS_OF = { accounts: ['accounts'], sessions: ['sessions'], machine: ['machine', 'disk'], free: ['free'] };
+  const SECTIONS_OF = { accounts: ['accounts', 'policy'], sessions: ['sessions'], machine: ['machine', 'disk'], free: ['free'] };
   const POLL_VISIBLE_MS = 5000;
   const POLL_HIDDEN_MS = 30000;
   const MEASURED_FRESH_MS = 30 * 60 * 1000;
@@ -308,7 +308,7 @@
     for (const n of names) {
       const s = sec(n);
       if (!s) continue;
-      const label = names.length > 1 ? (n === 'disk' ? 'גדלים ' : 'תהליכים ') : '';
+      const label = names.length > 1 ? { disk: 'גדלים ', machine: 'תהליכים ', policy: 'מדיניות ', accounts: 'חשבונות ' }[n] || '' : '';
       if (s.refreshing && !s.collectedAt) parts.push(`${label}אוסף נתונים בפעם הראשונה...`);
       else if (s.error) parts.push(`${label}לא התעדכן · ${s.collectedAt ? ago(s.collectedAt) : 'אין נתונים'}`);
       else if (!s.collectedAt) parts.push(`${label}עוד לא נאסף`);
@@ -614,6 +614,7 @@
           h('span', { class: ['login-state', `ls-${l.state}`] }, loginState(l)),
           l.state !== 'invalid' && l.stateReason ? h('span', { class: 'muted reason' }, mixed(l.stateReason)) : null,
           loginExpiry(l),
+          routeChips(l.id),
           h('span', { class: 'muted sess-count' }, l.sessionCount === 1 ? 'סשן אחד' : l.sessionCount ? `${l.sessionCount} סשנים` : '')))),
       h('div', { class: 'windows' }, acc.windows.length ? acc.windows.map(windowRow) : h('p', { class: 'empty' }, 'אין קריאות לחשבון הזה עדיין.')),
       !can && acc.measure && acc.measure.note ? h('p', { class: 'measure-note', 'data-key': 'note' }, mixed(acc.measure.note)) : null,
@@ -625,6 +626,144 @@
         h('span', { class: 'muted' }, acc.lastMeasure && acc.lastMeasure.at ? ['מדידה אחרונה ', ago(acc.lastMeasure.at), acc.lastMeasure.via ? [' דרך ', ltr(acc.lastMeasure.via)] : ''] : 'לא נמדד מעולם')));
   }
   const cssId = (k) => k.replace(/[^a-zA-Z0-9_-]/g, '_');
+
+  // ---------------------------------------------------------------- policy (SPEC 12)
+  const RULE_TEXT = {
+    soonest_reset: 'מתאפס ראשון מבין מי שנשאר לו יותר מאחוז',
+    main_has_fable: 'לחשבון של העבודה החדשה יש גם Fable',
+    soonest_fable_reset: 'מתאפס ראשון מבין מי שנשאר לו יותר מאחוז של Fable',
+    stay: 'אין חשבון שמיש, ולכן נשארים על האחרון',
+  };
+  const homeOfLogin = (id) => (id === 'shared' ? 'shared' : id && id.startsWith('env:') ? id.slice(4) : null);
+  const loginOfHome = (home) => (home === 'shared' ? 'shared' : home ? `env:${home}` : null);
+  function policyRoute() {
+    const p = data('policy');
+    return p && p.route ? p : null;
+  }
+  function candidateOfLogin(loginId) {
+    const p = policyRoute();
+    const home = homeOfLogin(loginId);
+    if (!p || !home) return null;
+    return (p.route.candidates || []).find((c) => c.home === home) || null;
+  }
+  /**
+   * Where new work really starts, as policy-tick.resolve decides it: the route when it is fresh,
+   * else the shared dir; Fable work with no Fable route starts on main.
+   */
+  function effectiveHomes() {
+    const p = policyRoute();
+    if (!p || !p.fresh) return { main: 'shared', fable: 'shared', fallback: true };
+    return { main: p.route.main ? p.route.main.home : 'shared', fable: p.route.fable ? p.route.fable.home : p.route.main ? p.route.main.home : 'shared', fallback: false };
+  }
+  function routeChips(loginId) {
+    const eff = effectiveHomes();
+    const home = homeOfLogin(loginId);
+    if (!home || !data('policy')) return null;
+    return [
+      eff.main === home ? h('span', { class: 'chip route-main', 'data-key': 'rc-main' }, 'עבודה חדשה כאן') : null,
+      eff.fable === home ? h('span', { class: 'chip route-fable', 'data-key': 'rc-fable' }, 'Fable כאן') : null,
+    ];
+  }
+  const who = (c) => h('span', { class: 'seq' }, c.email ? ltr(c.email) : h('span', { class: 'muted' }, 'חשבון לא מזוהה'), h('span', { class: 'muted' }, '(', ltr(c.home, 'mono'), ')'));
+  function readingWindow(r, kind, label) {
+    if (!r) return null;
+    return { kind, label, percent: r.percent, resetsAt: r.resetsAt, provenance: 'measured', origin: 'מדידה של המדיניות', at: r.at, expired: false };
+  }
+  const pctCell = (r) => (r ? h('div', null, num(pct(r.percent)), r.resetsAt ? h('div', { class: 'muted small' }, `מתאפס ${shortDate(r.resetsAt)}`) : null) : h('span', { class: 'muted' }, 'לא נמדד'));
+  const reasonCell = (x, chosen) => (x && x.eligible ? h('span', { class: ['chip', chosen ? 'chosen' : 'cand'] }, chosen ? 'נבחר' : 'מועמד') : h('span', { class: 'muted small' }, mixed((x && x.reasonText) || 'לא מועמד')));
+
+  /** Candidates as the policy sorts them: eligible first by weekly reset (fuller first on a tie, then name), then the rest. */
+  function sortCandidates(list) {
+    const el = list.filter((c) => c.main && c.main.eligible).sort((a, b) => {
+      const ra = a.weekly && a.weekly.resetsAt != null ? a.weekly.resetsAt : Infinity;
+      const rb = b.weekly && b.weekly.resetsAt != null ? b.weekly.resetsAt : Infinity;
+      if (ra !== rb) return ra - rb;
+      const pa = a.weekly ? a.weekly.percent : -1;
+      const pb = b.weekly ? b.weekly.percent : -1;
+      if (pa !== pb) return pb - pa;
+      return collator.compare(a.home, b.home);
+    });
+    return el.concat(list.filter((c) => !(c.main && c.main.eligible)));
+  }
+
+  function policyCard() {
+    const ps = sec('policy');
+    const p = data('policy');
+    if (!ps) return null;
+    if (!p && firstRun('policy')) return h('section', { class: 'policy-card', 'data-key': 'policy' }, firstRunNote('policy-first'));
+    const kids = [h('div', { class: 'pc-head' }, h('h2', null, 'המעבר האוטומטי'),
+      p && p.route ? h('span', { class: 'muted small' }, `המדיניות חישבה ${ago(p.route.tickAt)}`) : null)];
+    const route = p && p.route;
+    if (!route) {
+      kids.push(h('div', { class: 'band warn', role: 'status' },
+        h('strong', null, 'אין מסלול: עבודה חדשה מתחילה על הכניסה המשותפת. '),
+        h('span', { class: 'muted' }, mixed((p && p.error) || (ps && ps.error) || 'route.json לא נקרא'))));
+      if (p && p.mode !== 'route') kids.push(h('p', { class: 'muted small mode-line' }, 'מצב ישן: המדיניות מחשבת ומציגה, אבל המעבר האוטומטי עוד לא הופעל'));
+      return h('section', { class: 'policy-card', 'data-key': 'policy' }, kids);
+    }
+    if (route.alert) {
+      kids.push(h('div', { class: 'band bad', role: 'alert', 'data-key': 'alert' },
+        h('strong', null, 'אין חשבון שמיש כרגע. נשארים על ', route.main ? (route.main.email ? ltr(route.main.email) : ltr(route.main.home, 'mono')) : 'הכניסה המשותפת', '.'),
+        h('div', null, mixed(route.alert.text)),
+        h('div', { class: 'small' }, `מאז ${dateTime(route.alert.since)} (${ago(route.alert.since)})`)));
+    }
+    // The launcher falls back to the shared dir whenever the route is not fresh (stayed or not).
+    if (!p.fresh || !p.service.installed) {
+      const last = p.service.lastTickAt || route.tickAt;
+      kids.push(h('div', { class: 'band warn', role: 'status', 'data-key': 'stale' },
+        h('strong', null, `המדיניות לא רצה מאז ${last ? dateTime(last) : 'מועד לא ידוע'}; עבודה חדשה מתחילה על הכניסה המשותפת`),
+        !p.service.installed ? h('div', { class: 'small' }, 'שירות המדיניות לא מותקן (claude-switch policy install)') : null));
+    }
+    const main = route.main;
+    const mainCand = main && (route.candidates || []).find((c) => c.home === main.home);
+    kids.push(h('div', { class: 'pc-line', 'data-key': 'l1' },
+      h('div', { class: 'pc-what' }, 'עבודה חדשה מתחילה על:'),
+      h('div', { class: 'pc-body' },
+        main ? who(main) : h('span', null, 'הכניסה המשותפת'),
+        main ? h('div', { class: 'muted small' }, 'הכלל: ', RULE_TEXT[main.rule] || main.rule) : null,
+        main && main.weekly ? windowRow(readingWindow(main.weekly, 'weekly_all', 'שבועי (הכל)')) : null)));
+    const fable = route.fable;
+    kids.push(h('div', { class: 'pc-line', 'data-key': 'l2' },
+      h('div', { class: 'pc-what' }, 'עבודה שצריכה Fable:'),
+      h('div', { class: 'pc-body' },
+        !fable ? h('span', null, 'אין כרגע חשבון עם Fable', main ? h('span', { class: 'muted' }, '; עבודה כזו מתחילה על החשבון של העבודה החדשה') : null)
+          : main && fable.home === main.home ? h('span', null, 'אותו חשבון')
+          : [who(fable), h('div', { class: 'muted small' }, 'הכלל: ', RULE_TEXT[fable.rule] || fable.rule),
+             fable.fableWindow ? windowRow(readingWindow(fable.fableWindow, 'weekly_scoped:fable', 'שבועי Fable')) : null])));
+    const nx = route.next;
+    kids.push(h('div', { class: 'pc-line', 'data-key': 'l3' },
+      h('div', { class: 'pc-what' }, 'המעבר הבא:'),
+      h('div', { class: 'pc-body' }, !nx ? h('span', null, 'אין מעבר מתוכנן')
+        : h('span', { class: 'seq wrap' },
+            h('span', null, `${when(nx.at)} (${until(nx.at)}), כש-`),
+            main ? (main.email ? ltr(main.email) : ltr(main.home, 'mono')) : h('span', null, 'החשבון הנוכחי'),
+            h('span', null, 'מתאפס. הבא בתור:'),
+            nx.then ? (nx.then.email ? ltr(nx.then.email) : ltr(nx.then.home, 'mono')) : h('span', null, 'לא ידוע'),
+            nx.then ? h('span', { class: 'muted' }, '(', ltr(nx.then.home, 'mono'), ')') : null),
+        nx ? h('div', { class: 'muted small' }, 'תוכנית, לא הבטחה: מחושבת מחדש בכל ריצה של המדיניות') : null)));
+    if (p.mode !== 'route') kids.push(h('p', { class: 'muted small mode-line', 'data-key': 'mode' }, 'מצב ישן: המדיניות מחשבת ומציגה, אבל המעבר האוטומטי עוד לא הופעל'));
+
+    const open = ui.expanded.has('policy-table');
+    const cands = sortCandidates(route.candidates || []);
+    kids.push(h('div', { class: 'pc-table', 'data-key': 'table' },
+      h('button', { type: 'button', class: 'expander', 'data-action': 'expand', 'data-fam': 'policy-table', 'aria-expanded': open ? 'true' : 'false' },
+        chevron(open), h('span', null, `כל החשבונות לפי הסדר (${cands.length + (route.parked || []).length})`)),
+      open ? h('table', { class: 'grid' },
+        h('thead', null, h('tr', null, ['בית', 'חשבון', 'שבועי', 'Fable', 'עבודה חדשה', 'Fable'].map((t, i) => h('th', { scope: 'col', 'data-key': String(i) }, t)))),
+        h('tbody', null,
+          cands.map((c) => h('tr', { 'data-key': `pc-${c.home}`, class: main && c.home === main.home ? 'chosen-row' : null },
+            h('td', null, ltr(c.home, 'mono')),
+            h('td', null, c.email ? ltr(c.email) : h('span', { class: 'muted' }, '—')),
+            h('td', null, pctCell(c.weekly)),
+            h('td', null, pctCell(c.fableWindow)),
+            h('td', null, reasonCell(c.main, main && c.home === main.home)),
+            h('td', null, reasonCell(c.fable, fable && c.home === fable.home)))),
+          (route.parked || []).map((x) => h('tr', { 'data-key': `pk-${x.vaultId}`, class: 'parked' },
+            h('td', null, ltr(x.vaultId, 'mono')),
+            h('td', null, x.email ? ltr(x.email) : h('span', { class: 'muted' }, '—')),
+            h('td', { colspan: 4 }, h('span', { class: 'muted small' }, 'אין בית: רק בכספת'), x.why ? h('span', { class: 'muted small' }, ' · ', mixed(x.why)) : null))))) : null));
+    return h('section', { class: ['policy-card', route.alert ? 'has-alert' : null], 'data-key': 'policy' }, kids);
+  }
 
   function renderAccounts() {
     const d = data('accounts');
@@ -639,6 +778,7 @@
       h('button', { type: 'button', class: 'btn', 'data-action': 'measure-all', disabled: !!ui.measuringAll || !d || !d.accounts.length || Object.keys(ui.measuring).length > 0, 'aria-busy': ui.measuringAll ? 'true' : null },
         ui.measuringAll ? `מודד הכל… ${Math.round((Date.now() - ui.measuringAll) / 1000)} שנ׳` : 'מדוד הכל')));
     kids.push(...sectionNotices(['accounts']));
+    kids.push(policyCard());
     if (d) {
       const soon = [];
       for (const a of d.accounts) for (const l of a.logins) {
@@ -706,7 +846,17 @@
     return 'fresh';
   }
 
+  function resumeLine(sessionId) {
+    const cmd = `claude --resume ${sessionId}`;
+    return h('div', { class: 'resume' },
+      h('code', { class: 'mono copyable', dir: 'ltr', 'data-key': 'cmd' }, cmd),
+      h('button', { type: 'button', class: 'btn ghost small', 'data-action': 'copy', 'data-text': cmd }, ui.copied === cmd ? 'הועתק' : 'העתק'),
+      h('span', { class: 'muted small' }, 'ימשיך על החשבון הפעיל'));
+  }
+
   function sessionRow(s, max) {
+    const cand = candidateOfLogin(s.login && s.login.id);
+    const spent = !!(cand && cand.main && cand.main.reason === 'floor');
     const acc = accountOfLogin(s.login && s.login.id);
     const busyClose = ui.busy.has(`close-${s.id}`);
     const holds = holdsText(s);
@@ -721,10 +871,12 @@
           s.title && s.title !== s.name ? h('span', { class: 'title clamp auto', dir: 'auto' }, s.title) : null,
           s.protected ? h('span', { class: 'chip prot' }, 'מוגן') : null,
           s.self ? h('span', { class: 'chip' }, 'הפאנל נפתח מכאן') : null,
-          s.agent && s.agent !== 'claude' ? h('span', { class: 'chip' }, ltr(s.agent)) : null),
+          s.agent && s.agent !== 'claude' ? h('span', { class: 'chip' }, ltr(s.agent)) : null,
+          spent ? h('span', { class: 'chip spent' }, 'על חשבון שנגמר') : null),
         h('div', { class: 'line2', title: s.cwd || null },
           ltr(s.id, 'mono muted'),
-          s.cwd ? h('span', { class: 'ell' }, ltr(s.cwd.replace(/^\/Users\/[^/]+/, '~'), 'mono muted')) : null))),
+          s.cwd ? h('span', { class: 'ell' }, ltr(s.cwd.replace(/^\/Users\/[^/]+/, '~'), 'mono muted')) : null),
+        spent && s.sessionId ? resumeLine(s.sessionId) : null)),
       h('td', { class: 'c-login', title: acc && acc.email ? acc.email : null },
         h('div', null, s.login && s.login.label ? ltr(s.login.label, 'mono') : h('span', { class: 'muted' }, 'לא ידוע')),
         h('div', { class: 'muted small' }, s.model ? ltr(s.model, 'mono') : '—')),
@@ -1578,6 +1730,31 @@
       case 'apply':
         apply();
         break;
+      case 'copy': {
+        const text = t.getAttribute('data-text');
+        const done = () => {
+          ui.copied = text;
+          render();
+          setTimeout(() => {
+            if (ui.copied === text) {
+              ui.copied = null;
+              render();
+            }
+          }, 2500);
+        };
+        const select = () => {
+          // no clipboard permission: select the command so Cmd+C copies it
+          const code = t.parentNode.querySelector('code');
+          const r = document.createRange();
+          r.selectNodeContents(code);
+          const sel = getSelection();
+          sel.removeAllRanges();
+          sel.addRange(r);
+        };
+        if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(text).then(done, select);
+        else select();
+        break;
+      }
       case 'dismiss-result':
         ui.freeResult = null;
         render();

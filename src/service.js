@@ -347,6 +347,11 @@ function rcPass(st, c, now, { dryRun = false, force = false, deps } = {}) {
   return report;
 }
 
+const ROUTE_MODE_LINE =
+  'watch: route mode: the policy decides; the watcher does not swap. Exiting 0. ' +
+  `A leftover launchd job (${LABEL}) has KeepAlive and launchd restarts it about every 10 s; ` +
+  'remove it with `claude-switch service uninstall`.';
+
 /**
  * One poll of the watch loop. Reads state through `st` (a mutable object
  * carried across ticks). Returns a small summary of what it decided, for
@@ -354,6 +359,9 @@ function rcPass(st, c, now, { dryRun = false, force = false, deps } = {}) {
  */
 async function tickOnce(st, reconciler, c, deps = {}) {
   const summary = { action: 'none' };
+  // Route mode (SPEC 12.2): the shared login is never rewritten by a watcher.
+  if (c && c.mode === 'route') return Object.assign(summary, { action: 'route-mode' });
+  const sw = deps.swap || swap;
   // A wrapped `run` holds swap authority while it is alive; stay out of its way.
   const runLock = readJsonOrNull(cfg.runLockFile);
   if (runLock && runLock.pid && isAlive(runLock.pid)) return Object.assign(summary, { action: 'run-lock' });
@@ -384,7 +392,8 @@ async function tickOnce(st, reconciler, c, deps = {}) {
   }
   rcPass(st, c, now, { dryRun });
 
-  const fresh = freshSamples(readSamples(cfg.rateDir), now, c, st.lastSwapAt);
+  // Samples from another home describe another login (SPEC 12.1 item 8).
+  const fresh = freshSamples(readSamples(cfg.rateDir), now, c, st.lastSwapAt).filter((s) => !s.home || s.home === 'shared');
   if (fresh.length === 0) return summary;
 
   const v = vault.load();
@@ -521,7 +530,7 @@ async function tickOnce(st, reconciler, c, deps = {}) {
   }
 
   try {
-    swap.applyAccount(v, next.id);
+    sw.applyAccount(v, next.id);
   } catch (e) {
     logBoth(`watch: swap to "${next.id}" FAILED: ${e.message}`);
     return Object.assign(summary, { action: 'swap-failed', error: e.message });
@@ -565,6 +574,24 @@ async function watch({ once = false, dryRun = false } = {}) {
   const c = cfg.config();
   if (dryRun) c.dryRun = true;
   ensureSwitchHome();
+
+  if (c.mode === 'route') {
+    // Logged once per day, not once per launchd respawn.
+    const mark = path.join(cfg.switchHome, 'route-mode-watch.json');
+    let prev = null;
+    try {
+      prev = readJsonOrNull(mark);
+    } catch (_) {}
+    if (!prev || !prev.at || nowMs() - prev.at > 24 * 3600 * 1000) {
+      logBoth(ROUTE_MODE_LINE);
+      try {
+        writeJsonLocked(mark, { at: nowMs() });
+      } catch (_) {}
+    }
+    if (once) return { action: 'route-mode' };
+    process.exit(0);
+    return;
+  }
 
   if (once) {
     // A single evaluated tick (used for proofs and debugging). Does not take

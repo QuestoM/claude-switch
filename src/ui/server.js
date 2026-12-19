@@ -36,7 +36,7 @@ const VERSION = (() => {
 
 const WEB_DIR = path.join(__dirname, 'web');
 const FIXTURE_FILE = path.join(__dirname, 'demo-fixture.json');
-const SECTIONS = ['accounts', 'sessions', 'machine', 'disk', 'free'];
+const SECTIONS = ['accounts', 'sessions', 'machine', 'disk', 'free', 'policy'];
 const MAX_BODY = 64 * 1024;
 const IDLE_MS = 10 * 60 * 1000;
 const POLL_ACTIVE_MS = 45 * 1000; // a page polls at most every 30 s when hidden
@@ -51,6 +51,7 @@ const TIMEOUTS = {
   accounts: 5000,
   disk: 10000,
   diskFresh: 15 * 60 * 1000, // du runs 120 s per folder, two at a time
+  policy: 2000, // a file read (route.json) and the service status
   free: 30000, // derived; catalog re-validates every item (6.6 s measured for 633 items)
   autoMeasure: 90 * 1000,
   measure: 3 * 60 * 1000,
@@ -59,7 +60,7 @@ const TIMEOUTS = {
   apply: 10 * 60 * 1000,
 };
 
-const EVERY = { sessions: 5000, machine: 5000, accounts: 30000 };
+const EVERY = { sessions: 5000, machine: 5000, accounts: 30000, policy: 30000 };
 
 // The three static files, by URL. Nothing else is ever read from WEB_DIR.
 const STATIC = {
@@ -179,7 +180,7 @@ function shiftTimes(value, delta, key) {
     for (const k of Object.keys(value)) out[k] = shiftTimes(value[k], delta, k);
     return out;
   }
-  if (typeof value === 'number' && key && (key === 'at' || /At$/.test(key) || key === 'invalidSince') && value > 1e12) {
+  if (typeof value === 'number' && key && (key === 'at' || /At$/.test(key) || key === 'invalidSince' || key === 'since') && value > 1e12) {
     return value + delta;
   }
   return value;
@@ -196,6 +197,10 @@ function shiftTimes(value, delta, key) {
  */
 function createServer(opts = {}) {
   const demo = !!opts.demo;
+  if (demo && !opts.demoVariant && process.env.CLAUDE_SWITCH_DEMO_VARIANT) {
+    // lets the app shell's --snapshot --demo render a variant (it has no flag for one)
+    opts = Object.assign({}, opts, { demoVariant: process.env.CLAUDE_SWITCH_DEMO_VARIANT });
+  }
   const home = opts.home || cfg.switchHome;
   const cacheDir = path.join(home, 'ui-cache');
   const now = opts.now || Date.now;
@@ -237,6 +242,62 @@ function createServer(opts = {}) {
     }
   }
 
+  /** Modules of the policy layer live in src/, not src/ui; injected in tests as policyTick / policyService. */
+  function policyMod(name, injectedKey) {
+    if (injected) {
+      if (injected[injectedKey]) return injected[injectedKey];
+      throw Object.assign(new Error(`missing ${name}`), { missing: `src/${name}.js` });
+    }
+    try {
+      return require(`../${name}`);
+    } catch (e) {
+      if (e && e.code === 'MODULE_NOT_FOUND' && String(e.message).startsWith(`Cannot find module '../${name}'`)) {
+        throw Object.assign(new Error(`missing ${name}`), { missing: `src/${name}.js` });
+      }
+      throw e;
+    }
+  }
+
+  /** The policy section: never throws; route null with the reason when the module or the file is missing. */
+  async function collectPolicy() {
+    let mode = 'swap';
+    try {
+      mode = (opts.config ? opts.config() : cfg.config()).mode || 'swap';
+    } catch (_) {
+      /* unreadable config: the old mode */
+    }
+    const out = { route: null, fresh: false, ageMs: null, service: { installed: false, lastTickAt: null }, mode, error: null };
+    const errors = [];
+    try {
+      const t = policyMod('policy-tick', 'policyTick');
+      const r = await Promise.resolve(t.readRoute({ now: now() }));
+      if (r && r.route) {
+        out.route = r.route;
+        out.fresh = !!r.fresh;
+        out.ageMs = r.ageMs != null ? r.ageMs : null;
+        out.service.lastTickAt = r.route.tickAt || null;
+      } else {
+        const why = r && r.error;
+        errors.push(!why || why === 'missing' ? 'אין עדיין route.json: המדיניות לא רצה' : why === 'unreadable' ? 'route.json לא קריא' : `route.json: ${why}`);
+      }
+    } catch (e) {
+      errors.push(e.missing ? `המודול ${e.missing} עוד לא קיים` : `קריאת route.json נכשלה: ${e.message}`);
+    }
+    try {
+      const svc = policyMod('policy-service', 'policyService');
+      // launchctl: false keeps this a file stat (the plist exists), never a subprocess
+      const st = await Promise.resolve(svc.status({ launchctl: false }));
+      if (st) {
+        out.service.installed = !!st.installed;
+        if (st.lastTickAt != null) out.service.lastTickAt = st.lastTickAt;
+      }
+    } catch (e) {
+      errors.push(e.missing ? `המודול ${e.missing} עוד לא קיים` : `מצב השירות לא נקרא: ${e.message}`);
+    }
+    out.error = errors.length ? errors.join('; ') : null;
+    return out;
+  }
+
   // --- demo fixture ---
   let fixtureCache = null;
   function fixture() {
@@ -245,6 +306,12 @@ function createServer(opts = {}) {
     }
     const fx = fixtureCache;
     const shifted = shiftTimes(fx, now() - (fx.fixtureNow || now()));
+    if (opts.demoVariant && shifted.variants && shifted.variants[opts.demoVariant]) {
+      // a named variant replaces whole sections' data (e.g. "alert": no usable account)
+      const v = shifted.variants[opts.demoVariant];
+      for (const k of Object.keys(v)) shifted.sections[k] = Object.assign({}, shifted.sections[k], { data: v[k] });
+    }
+    delete shifted.variants;
     if (opts.demoVariant === 'errors') {
       for (const s of SECTIONS) {
         shifted.sections[s].error = 'לא ענה בזמן (5 שנ׳)';
@@ -256,6 +323,7 @@ function createServer(opts = {}) {
       shifted.sections.machine.data.orphans = [];
       shifted.sections.disk.data = { scanning: false, locations: [], projects: [], worktrees: [] };
       shifted.sections.free.data = { items: [] };
+      shifted.sections.policy.data = { route: null, fresh: false, ageMs: null, service: { installed: false, lastTickAt: null }, mode: 'swap', error: 'אין עדיין route.json: המדיניות לא רצה' };
       for (const s of SECTIONS) shifted.sections[s].collectedAt = null;
     }
     return shifted;
@@ -302,6 +370,7 @@ function createServer(opts = {}) {
 
   // --- collection ---
   function runCollector(s, { fresh = false } = {}) {
+    if (s === 'policy') return collectPolicy();
     if (s === 'free') {
       const free = mod('free');
       return Promise.resolve().then(() =>
@@ -386,7 +455,8 @@ function createServer(opts = {}) {
     const mach = refresh('machine');
     const dsk = refresh('disk', { fresh: false });
     const acc = sess.then(() => refresh('accounts')).then(() => runAutoMeasure());
-    return Promise.all([sess, mach, dsk, acc]).then(() => scheduleFree());
+    const pol = refresh('policy');
+    return Promise.all([sess, mach, dsk, acc, pol]).then(() => scheduleFree());
   }
 
   function pollingActive() {
@@ -396,7 +466,7 @@ function createServer(opts = {}) {
   function tick() {
     if (closed || demo || !pollingActive()) return;
     const t = now();
-    for (const s of ['sessions', 'machine', 'accounts']) {
+    for (const s of ['sessions', 'machine', 'accounts', 'policy']) {
       if (!inflight[s] && t - (attemptedAt[s] || 0) >= EVERY[s]) {
         if (s === 'accounts' && inflight.sessions) continue;
         refresh(s);

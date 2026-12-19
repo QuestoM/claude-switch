@@ -10,7 +10,9 @@
  *   use <label>       Switch the live login to <label> now (manual override).
  *   remove <label>    Delete <label> from the vault.
  *   capture           Re-save the live token into the active account.
- *   run [-- args]     Unattended mode: wrap `claude`, auto-switch on limit.
+ *   run [-- args]     Unattended mode: wrap `claude`, auto-switch on limit (route mode: same as exec).
+ *   exec [--need fable|any] -- args   Start the real claude in the routed home.
+ *   home <cmd>        list | add <vault id> [--name n] | sync [name] | remove <name>.
  *   watch [--once] [--dry-run]  Headless monitor loop (used by the launchd service).
  *   check [--refresh <label>]   Verify every stored login (refresh dormant ones).
  *   sessions          Show what is mid-turn right now (the swap gate's view).
@@ -23,6 +25,12 @@
  *   statusline-install / statusline-uninstall / statusline-status
  *   help
  */
+
+// `exec` runs on every typed `claude`: dispatch it before loading anything else.
+if (require.main === module && process.argv[2] === 'exec') {
+  require('../src/exec').cli(process.argv.slice(3));
+  return;
+}
 
 const cfg = require('../src/config');
 const vault = require('../src/vault');
@@ -152,6 +160,16 @@ async function cmdUse(label, opts) {
   const busy = require('../src/busy');
   const service = require('../src/service');
   const nowTs = nowMs();
+
+  // 0. Every live session on the shared home stalls at its next message (SPEC 12.1).
+  const live = require('../src/homes').liveSessions('shared');
+  process.stdout.write(
+    `רצים עכשיו ${live.count} סשנים חיים על הבית המשותף (~/.claude); ` +
+      `אחרי ההחלפה כל אחד מהם יתבקש לבחור חשבון בהודעה הבאה שלו, ותור שרץ ייעצר בבקשה הבאה שלו.\n`
+  );
+  if (c.mode === 'route' && live.count > 0 && !opts.force) {
+    die(`לא מחליפים: ${live.count} סשנים חיים על הבית המשותף (pid ${live.pids.join(', ')}). להחלפה בכל זאת: --force`);
+  }
 
   // 1. The target's stored login must actually work (refreshes it if needed).
   if (!opts.force) {
@@ -397,6 +415,56 @@ function cmdApp(sub) {
   return die('Usage: claude-switch app <install|uninstall|status>');
 }
 
+// --- homes: `home list|add|sync|remove` ---------------------------------------
+
+function cmdHome(args) {
+  const homes = require('../src/homes');
+  const sub = args[0];
+  const json = args.includes('--json');
+  const ni = args.indexOf('--name');
+  const name = ni >= 0 ? args[ni + 1] : undefined;
+  const pos = args.filter((a, i) => !a.startsWith('--') && !(ni >= 0 && i === ni + 1));
+  if (sub === 'list' || sub === 'ls' || sub === undefined) {
+    const rows = homes.list();
+    if (json) return process.stdout.write(JSON.stringify(rows, null, 2) + '\n');
+    const item = (h) => (h.hasItem === true ? 'יש' : h.hasItem === false ? 'אין' : 'לא ידוע');
+    for (const h of rows) {
+      process.stdout.write(
+        `${h.name.padEnd(10)} ${h.path}\n` +
+          `           Keychain ${h.service}: ${item(h)} · ${h.name === 'shared' ? 'הבית המשותף' : h.linked ? 'מקושר להגדרות המשותפות' : 'לא מקושר'}` +
+          ` · ${h.email || 'אין חשבון רשום'}${h.managed ? ' · נוצר על ידי claude-switch' : ''}` +
+          `${h.removePending ? ` · הסרה לא הושלמה: הכניסה גם בכספת וגם בבית; לסיום: claude-switch home remove ${h.name}` : ''}` +
+          `${h.addIncomplete ? ' · הוספה לא הושלמה: ייתכן שהכניסה גם בכספת וגם בבית' : ''}\n`
+      );
+    }
+    return;
+  }
+  if (sub === 'add') {
+    if (!pos[1]) die('Usage: claude-switch home add <vault id> [--name n]');
+    const r = homes.add(pos[1], { name });
+    if (!r.ok) die(`claude-switch home add: ${r.error}`);
+    for (const l of r.report || []) process.stdout.write(`  ${l}\n`);
+    if (r.warning) return process.stdout.write(`הבית ${r.home} נוצר: ${r.dir}\n  אזהרה: ${r.warning}\n`);
+    return process.stdout.write(`הבית ${r.home} נוצר: ${r.dir}\n  Keychain ${r.service}; עותק הרשומה: ${r.retired}; הרשומה הוסרה מהכספת.\n`);
+  }
+  if (sub === 'sync') {
+    const targets = pos[1] ? [pos[1]] : homes.list().filter((h) => h.managed).map((h) => h.name);
+    if (!targets.length) return process.stdout.write('אין בתים שנוצרו על ידי claude-switch; לסנכרון בית אחר: claude-switch home sync <name>\n');
+    for (const t of targets) {
+      const rep = homes.sync(t);
+      process.stdout.write(`${t}: ${rep.length ? rep.join('; ') : 'כבר מסונכרן'}\n`);
+    }
+    return;
+  }
+  if (sub === 'remove' || sub === 'rm') {
+    if (!pos[1]) die('Usage: claude-switch home remove <name>');
+    const r = homes.remove(pos[1]);
+    if (!r.ok) die(`claude-switch home remove: ${r.error}`);
+    return process.stdout.write(`הכניסה של ${pos[1]} הוחזרה לכספת בשם ${pos[1]}, ופריט ה-Keychain של הבית נמחק.${r.warning ? `\n  אזהרה: ${r.warning}` : ''}\n`);
+  }
+  return die('Usage: claude-switch home list [--json] | add <vault id> [--name n] | sync [name] | remove <name>');
+}
+
 function help() {
   process.stdout.write(
     `claude-switch — unattended multi-account switcher for Claude Code\n\n` +
@@ -406,8 +474,13 @@ function help() {
       `                                  switch live login now (verifies the login; waits for idle with --wait)\n` +
       `  claude-switch capture           re-save the live token into the active account\n` +
       `  claude-switch remove <label>    delete an account\n` +
-      `  claude-switch run [-- args]     unattended: wrap claude, auto-switch on limit\n` +
-      `  claude-switch watch [--once] [--dry-run]  headless monitor (what the service runs); --once evaluates one tick\n` +
+      `  claude-switch run [-- args]     unattended: wrap claude, auto-switch on limit (mode "route": same as exec)\n` +
+      `  claude-switch exec [--need fable|any] -- <claude args>  start the real claude in the routed home (what \`claude\` runs)\n` +
+      `  claude-switch home list [--json]               every home: dir, Keychain item, links, account\n` +
+      `  claude-switch home add <vault id> [--name n]   give a vault account a home of its own (moves its login out of the vault)\n` +
+      `  claude-switch home sync [name]                 link a home to the shared setup (no name: every home made by add)\n` +
+      `  claude-switch home remove <name>               move a home's login back into the vault\n` +
+      `  claude-switch watch [--once] [--dry-run]  headless monitor (what the service runs); --once evaluates one tick; mode "route": exits, never swaps\n` +
       `  claude-switch check [--refresh <label>]   verify every stored login; refresh dormant tokens\n` +
       `  claude-switch sessions          what is mid-turn right now (herdr panes, headless -p, transcripts)\n` +
       `  claude-switch rc-reconnect [--dry-run]    re-run /remote-control in idle panes that lost it\n` +
@@ -417,13 +490,20 @@ function help() {
       `  claude-switch statusline-status statusLine relay install state\n` +
       `  claude-switch sl [mode]         cycle/set statusline view (compact|detail|full);\n` +
       `                                  clicking the statusline does the same\n` +
-      `  claude-switch wrap install      make plain \`claude\` auto-switch (no need to type \`run\`)\n` +
+      `  claude-switch wrap install      make plain \`claude\` go through claude-switch (mode "route": exec, else run)\n` +
+      `  claude-switch wrap status       is the wrapper installed, and in which form (exec / run)\n` +
       `  claude-switch wrap uninstall    remove the transparent \`claude\` wrapper\n` +
       `  claude-switch ui [--browser]    open the panel (the app when installed, else the browser)\n` +
       `  claude-switch ui --serve [--demo] [--port n]  run the panel server in the foreground\n` +
       `  claude-switch ui --url | --stop print the panel URL (with its token) / stop the server\n` +
       `  claude-switch app install|uninstall|status    build/remove/inspect /Applications/Claude Switch.app\n` +
       `  claude-switch usage [label] [--json] [--no-measure] [--refresh]  accounts and their windows, measured\n` +
+      `  claude-switch policy tick [--json]  measure, decide and write route.json (what the policy job runs)\n` +
+      `  claude-switch policy tick --dry-run [--measure] [--json]  the would-be route from stored readings, read only;\n` +
+      `                                  --measure also measures due logins first (that writes the usage store)\n` +
+      `  claude-switch policy status [--json] | explain   the route: main, Fable, next switch, every candidate\n` +
+      `  claude-switch policy install|uninstall|service-status  the launchd job com.claude-switch.policy (every 5 min)\n` +
+      `  claude-switch route [--need fable] [--json]      the home new work starts on (for scripts)\n` +
       `  claude-switch help\n\n` +
       `Setup (once per account):\n` +
       `  claude              # log in via browser as account 1\n` +
@@ -475,6 +555,8 @@ function main() {
       return cmdCapture();
     case 'run':
       return runner.run(forwardArgs);
+    case 'home':
+      return cmdHome(argv.slice(1));
     case 'watch': {
       const service = require('../src/service');
       if (!opts.once) return service.watch();
@@ -526,10 +608,14 @@ function main() {
       if (sub === 'install') {
         const r = shell.install();
         statusline.install(); // ensure the relay + service backbone is in place too
+        const form = shell.status().form;
         return process.stdout.write(
-          `Installed transparent \`claude\` wrapper into ${r.rc}.\n` +
+          `Installed transparent \`claude\` wrapper (${form} form) into ${r.rc}.\n` +
             `Open a new terminal (or run \`source ${r.rc}\`) and just type \`claude\` as usual —\n` +
-            `it now auto-switches accounts on limit. Undo any time with \`claude-switch wrap uninstall\`.\n`
+            (form === 'exec'
+              ? `it now starts in the home the policy routes to. `
+              : `it now auto-switches accounts on limit. `) +
+            `Undo any time with \`claude-switch wrap uninstall\`.\n`
         );
       }
       if (sub === 'uninstall') {
@@ -542,7 +628,7 @@ function main() {
       }
       if (sub === 'status') {
         const r = shell.status();
-        return process.stdout.write(`wrapper installed: ${r.installed} (${r.rc})\n`);
+        return process.stdout.write(`wrapper installed: ${r.installed} (${r.rc})${r.installed ? `, form: ${r.form}${r.form === 'run' ? ' (old: kill and relaunch on a limit)' : r.form === 'exec' ? ' (route)' : ''}` : ''}\n`);
       }
       return die('Usage: claude-switch wrap <install|uninstall|status>');
     }
@@ -552,6 +638,10 @@ function main() {
       return cmdApp(positional[1]);
     case 'usage':
       return require('../src/ui/cli-usage').run(argv.slice(1));
+    case 'policy':
+      return require('../src/policy-tick').cli(argv.slice(1));
+    case 'route':
+      return require('../src/policy-tick').routeCli(argv.slice(1));
     case 'help':
     case '--help':
     case '-h':

@@ -16,7 +16,7 @@
     "node": ">=18"
   },
   "scripts": {
-    "test": "node test/smoke.js && node test/ui-accounts.js && node test/ui-machine.js && node test/ui-server.js && node test/ui-node-path.js",
+    "test": "node test/smoke.js && node test/ui-accounts.js && node test/ui-machine.js && node test/ui-server.js && node test/ui-node-path.js && node test/policy.js && node test/homes.js",
     "test:app": "bash test/ui-app.sh"
   }
 }

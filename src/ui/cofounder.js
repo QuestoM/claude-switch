@@ -25,6 +25,7 @@ const TIME_KEYS = new Set([
   'generated_at',
   'measured_at',
   'token_expires_at',
+  'login_expires_at',
   'resets_at',
   'reset_at',
   'last_ts',
@@ -116,7 +117,7 @@ function toMillis(x) {
  * Run one feed command. Resolves the parsed JSON object (times in ms), or
  * {ok:false, error}. Never rejects. No shell; argv only.
  */
-function call(cmd, args = [], { timeoutMs = 15000, deps } = {}) {
+function call(cmd, args = [], { timeoutMs = 15000, deps, env = null } = {}) {
   const d = (deps && deps.dir !== undefined ? deps.dir : null) || dir();
   const execFile = (deps && deps.execFile) || childProcess.execFile;
   return new Promise((resolve) => {
@@ -127,7 +128,7 @@ function call(cmd, args = [], { timeoutMs = 15000, deps } = {}) {
       execFile(
         (deps && deps.python) || python(),
         argv,
-        { cwd: d, timeout: timeoutMs, maxBuffer: 16 * 1024 * 1024, encoding: 'utf8', env: Object.assign({}, process.env) },
+        { cwd: d, timeout: timeoutMs, maxBuffer: 16 * 1024 * 1024, encoding: 'utf8', env: Object.assign({}, env || process.env) },
         (err, stdout, stderr) => {
           const text = String(stdout || '').trim();
           let parsed = null;

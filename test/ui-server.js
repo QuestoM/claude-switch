@@ -222,11 +222,11 @@ async function main() {
     const st = await req(s.port, 'GET', '/api/state', { token: s.token });
     assert.strictEqual(st.headers['cache-control'], 'no-store');
     assert.strictEqual(st.headers['x-content-type-options'], 'nosniff');
-    assert.deepStrictEqual(Object.keys(st.json.sections).sort(), ['accounts', 'disk', 'free', 'machine', 'sessions']);
+    assert.deepStrictEqual(Object.keys(st.json.sections).sort(), ['accounts', 'disk', 'free', 'machine', 'policy', 'sessions']);
     for (const sec of Object.values(st.json.sections)) {
       for (const k of ['collectedAt', 'durationMs', 'error', 'refreshing', 'data']) assert.ok(k in sec, `section field ${k}`);
     }
-    ok('/api/state has the five sections, each {collectedAt, durationMs, error, refreshing, data}');
+    ok('/api/state has the six sections, each {collectedAt, durationMs, error, refreshing, data}');
   });
 
   // --- cache first --------------------------------------------------------------
@@ -421,7 +421,17 @@ async function main() {
       assert.deepStrictEqual(calls, [], `no collector called in demo: ${calls.map((c) => c.name).join(',')}`);
       assert.deepStrictEqual(execCalls, [], 'nothing executed in demo');
     });
-    ok('--demo: state from the shifted fixture, every POST answers, no collector and no exec is called');
+    for (const v of ['alert', 'stale']) {
+      const sv = server.createServer({ home, demo: true, demoVariant: v, autoRefresh: false, idleMs: 0 });
+      await sv.listen();
+      const st = await req(sv.port, 'GET', '/api/state', { token: sv.token });
+      assert.ok(st.json.sections.policy.data.route, `variant ${v} has a route`);
+      if (v === 'alert') assert.ok(st.json.sections.policy.data.route.alert);
+      if (v === 'stale') assert.strictEqual(st.json.sections.policy.data.service.installed, false);
+      assert.ok(!('variants' in st.json), 'variants are not served');
+      await sv.close();
+    }
+    ok('--demo: state from the shifted fixture (variants alert and stale too), every POST answers, no collector and no exec is called');
   }
 
   // --- /api/open ------------------------------------------------------------------------
@@ -555,6 +565,73 @@ async function main() {
     ok('while disk reports scanning, the cached disk read repeats every 15 s, then stops');
   }
 
+  // --- the policy section (docs/policy-contract.md section 6) ---
+  {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'cs-ui-policy-'));
+    const { collectors, calls } = fakeCollectors();
+    const route = { v: 1, tickAt: 1_800_000_000_000 - 60000, decidedAt: 1, main: { home: 'shared' }, fable: null, next: null, candidates: [], parked: [], alert: null, stayed: false };
+    let reads = 0;
+    collectors.policyTick = { readRoute: (a) => { reads++; assert.ok(a && typeof a.now === 'number'); return { route, fresh: true, ageMs: 60000 }; } };
+    collectors.policyService = { status: () => ({ installed: true, lastTickAt: route.tickAt }) };
+    const realFetch = globalThis.fetch;
+    let fetched = 0;
+    globalThis.fetch = (...a) => { fetched++; return realFetch(...a); };
+    let t = 1_800_000_000_000;
+    try {
+      await withServer({ home, collectors, now: () => t, config: () => ({ mode: 'route' }) }, async (s) => {
+        await s.refresh('policy');
+        assert.deepStrictEqual(calls, [], 'the policy section calls no collector');
+        assert.strictEqual(fetched, 0, 'and no network');
+        const st = await req(s.port, 'GET', '/api/state', { token: s.token });
+        const p = st.json.sections.policy;
+        assert.strictEqual(p.error, null);
+        assert.deepStrictEqual(p.data, { route, fresh: true, ageMs: 60000, service: { installed: true, lastTickAt: route.tickAt }, mode: 'route', error: null });
+        // refreshed every 30 s while a page polls, not more often
+        s._tick();
+        await sleep(10);
+        assert.strictEqual(reads, 1);
+        t += 31000;
+        await req(s.port, 'GET', '/api/state', { token: s.token });
+        s._tick();
+        await sleep(10);
+        assert.strictEqual(reads, 2, 're-read after 30 s');
+      });
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+    // mode falls back to "swap"; missing modules -> route null with the reason; the rest still answers
+    const { collectors: c2 } = fakeCollectors();
+    await withServer({ home, collectors: c2, config: () => ({}) }, async (s) => {
+      await s.refresh('policy');
+      await s.refresh('sessions');
+      const st = await req(s.port, 'GET', '/api/state', { token: s.token });
+      const p = st.json.sections.policy;
+      assert.strictEqual(p.data.route, null);
+      assert.strictEqual(p.data.mode, 'swap');
+      assert.ok(/src\/policy-tick\.js/.test(p.error) && /src\/policy-service\.js/.test(p.error), p.error);
+      assert.ok(st.json.sections.sessions.data, 'other sections unaffected');
+    });
+    // module present, route file missing
+    const { collectors: c3 } = fakeCollectors();
+    c3.policyTick = { readRoute: () => ({ route: null, fresh: false, ageMs: null }) };
+    c3.policyService = { status: () => ({ installed: false, lastTickAt: null }) };
+    await withServer({ home, collectors: c3, config: () => ({ mode: 'route' }) }, async (s) => {
+      await s.refresh('policy');
+      assert.strictEqual(s.sections.policy.data.route, null);
+      assert.ok(/route\.json/.test(s.sections.policy.error), s.sections.policy.error);
+    });
+    // a throwing readRoute never breaks the section
+    const { collectors: c4 } = fakeCollectors();
+    c4.policyTick = { readRoute: () => { throw new Error('EACCES'); } };
+    c4.policyService = { status: () => { throw new Error('launchctl gone'); } };
+    await withServer({ home, collectors: c4 }, async (s) => {
+      await s.refresh('policy');
+      assert.strictEqual(s.sections.policy.data.route, null);
+      assert.ok(/EACCES/.test(s.sections.policy.error) && /launchctl gone/.test(s.sections.policy.error));
+    });
+    ok('policy section: {route, fresh, ageMs, service, mode}; every 30 s; no collector, no network; missing module or file -> route null with the reason');
+  }
+
   // --- the page's Hebrew durations follow the CLI's ---
   {
     const src = fs.readFileSync(path.join(__dirname, '..', 'src', 'ui', 'web', 'app.js'), 'utf8');
@@ -655,6 +732,19 @@ async function main() {
     assert.ok(ss.some((x) => x.context && fx.fixtureNow - x.context.at > 86400000 && fx.fixtureNow - x.context.at < 7 * 86400000), 'a context reading older than a day');
     assert.ok(ss.some((x) => x.context && fx.fixtureNow - x.context.at > 7 * 86400000), 'a context reading older than a week');
     assert.ok(og.some((g) => g.cpuPct > 200), 'an orphan group over 200% CPU');
+    const pol = S.policy.data;
+    const rt = pol.route;
+    assert.strictEqual(rt.v, 1);
+    assert.strictEqual(rt.main.home, 'shared', 'main on the shared home');
+    assert.ok(rt.fable && rt.fable.home !== rt.main.home, 'a Fable route that differs');
+    assert.ok(rt.next && rt.next.then, 'a next switch');
+    const codes = new Set(rt.candidates.flatMap((c) => [c.main.reason, c.fable.reason]).filter(Boolean));
+    for (const code of ['role', 'login_dead', 'no_login', 'login_ending', 'not_measured', 'floor', 'five_hour', 'no_fable_reading', 'fable_floor']) assert.ok(codes.has(code), `reason ${code}`);
+    for (const c of rt.candidates) for (const k of ['home', 'dir', 'accountKey', 'email', 'roles', 'loginState', 'loginExpiresAt', 'weekly', 'fableWindow', 'fiveHour', 'main', 'fable']) assert.ok(k in c, `candidate.${k}`);
+    assert.strictEqual(rt.parked.length, 2, 'two parked accounts');
+    const al = fx.variants.alert.policy.route;
+    assert.ok(al.alert && al.stayed === true && al.main.rule === 'stay', 'the alert variant');
+    assert.ok(ss.some((x) => x.login && x.login.id === 'env:work1' && x.sessionId), 'a session on a home at its floor, with a session id');
     const logins = S.accounts.data.accounts.flatMap((a) => a.logins);
     const N = fx.fixtureNow;
     assert.ok(logins.some((l) => l.loginExpiresAt != null && l.loginExpiresAt > N && l.loginExpiresAt - N < 7 * 86400000), 'a login ending within days');

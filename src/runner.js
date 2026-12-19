@@ -129,6 +129,7 @@ function readChildSample(childPid, c) {
       continue;
     }
     if (!s || typeof s.ts !== 'number') continue;
+    if (s.home && s.home !== 'shared') continue; // another home's login (SPEC 12.1 item 8)
     if (now - s.ts > c.sampleFreshMs) continue; // stale
     const spid = s.ppid;
     const belongs = spid === childPid || parentPidOf(spid) === childPid;
@@ -174,7 +175,9 @@ function ensureActive(v) {
   }
 }
 
-async function run(forwardArgs) {
+async function run(forwardArgs, deps = {}) {
+  // Route mode (SPEC 12.2): `run` no longer swaps; it is the launcher.
+  if (cfg.config().mode === 'route') return (deps.exec || require('./exec')).main(forwardArgs);
   const v = vault.load();
   if (v.accounts.length === 0) {
     process.stderr.write(

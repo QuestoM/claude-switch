@@ -441,7 +441,7 @@ function keychainLoginState(meta, found, now, error) {
  * Returns {data: AccountsData, internal} where internal maps login ids to the
  * non-secret facts measure() needs (service, feed name, vault id).
  */
-async function build({ now, deps }) {
+async function build({ now, deps, forPolicy = false }) {
   const d = resolveDeps(deps);
   const errors = [];
 
@@ -504,7 +504,7 @@ async function build({ now, deps }) {
           state,
           stateReason: reason,
           accessExpiresAt: exp,
-          loginExpiresAt: null,
+          loginExpiresAt: typeof l.login_expires_at === 'number' ? l.login_expires_at : null,
           invalidSince: null,
           users: (Array.isArray(l.users) ? l.users : []).map((u) => USERS_HE[u] || u),
           sessionCount: 0,
@@ -724,6 +724,15 @@ async function build({ now, deps }) {
       measure: Object.assign({ possible: m.how !== 'none', how: m.how, note: m.note }, m.retryDead ? { retryDead: true } : {}),
       lastMeasure,
     };
+    if (forPolicy) {
+      // Only for the policy (collect({forPolicy: true})): the newest measured
+      // reading per kind, before any sample or estimate can outrank it, and
+      // the non-secret facts of each Keychain login (no token values).
+      acc.measured = latestMeasured(readings);
+      acc.homeLogins = group
+        .filter((l) => l.internal.source !== 'vault')
+        .map((l) => ({ id: l.rec.id, source: l.internal.source, feedName: l.internal.feedName || null, dir: l.internal.dir || null, hasRefresh: !!l.internal.hasRefresh }));
+    }
     accounts.push(acc);
     internal.accounts.set(key, { group, plan: m, readings });
     for (const l of group) internal.logins.set(l.rec.id, l);
@@ -734,6 +743,17 @@ async function build({ now, deps }) {
   const data = { accounts, cofounder: { available: cofAvailable && !cofError, error: cofError } };
   if (errors.length) data.error = errors.join('; ');
   return { data, internal, vaultSnapshot: v, activeId, d };
+}
+
+/** Per kind, the newest raw measured reading: {kind, percent, resetsAt, at, via}. Nothing filtered by age. */
+function latestMeasured(readings) {
+  const byKind = new Map();
+  for (const r of readings || []) {
+    if (!r || !r.kind || r.provenance !== 'measured' || typeof r.percent !== 'number' || typeof r.at !== 'number') continue;
+    const cur = byKind.get(r.kind);
+    if (!cur || r.at > cur.at) byKind.set(r.kind, { kind: r.kind, percent: r.percent, resetsAt: typeof r.resetsAt === 'number' ? r.resetsAt : null, at: r.at, via: r.via || null });
+  }
+  return [...byKind.values()].sort((a, b) => KIND_ORDER(a.kind) - KIND_ORDER(b.kind) || a.kind.localeCompare(b.kind));
 }
 
 /** Which way an account can be measured right now, best first. */
@@ -772,9 +792,9 @@ function planMeasure(group, now, shared) {
   return { how: 'none', login: null, note };
 }
 
-async function collect({ now = Date.now(), deps } = {}) {
+async function collect({ now = Date.now(), deps, forPolicy = false } = {}) {
   try {
-    const b = await build({ now, deps });
+    const b = await build({ now, deps, forPolicy });
     return b.data;
   } catch (e) {
     return { accounts: [], cofounder: { available: false, error: null }, error: String((e && e.message) || e) };
@@ -857,7 +877,7 @@ async function keychainHolders(d) {
 
 const refreshLockFile = () => path.join(cfg.switchHome, 'vault-refresh.lock');
 const REFRESH_LOCK_STALE_MS = 60 * 1000;
-const WRITER_RE = /claude-switch(\.js)? (run|watch)\b/;
+const WRITER_RE = /claude-switch(\.js)? (run|watch|check|use|switch|add|remove|rm|capture|home)\b/;
 
 function pidAlive(pid) {
   if (!Number.isInteger(pid) || pid <= 0) return false;
@@ -1146,10 +1166,12 @@ function feedLoginName(loginId) {
   return loginId === 'shared' ? 'shared' : loginId.replace(/^env:/, '');
 }
 
-async function measureCofounder(names, { probe, d }) {
+async function measureCofounder(names, { probe, d, env }) {
   const args = names.slice();
   if (probe) args.push('--probe');
-  const res = await d.cofounder.call('measure', args, { timeoutMs: probe ? 150000 : 15000 + 12000 * names.length });
+  const opts = { timeoutMs: probe ? 150000 : 15000 + 12000 * names.length };
+  if (probe && env) opts.env = env; // only the policy passes one
+  const res = await d.cofounder.call('measure', args, opts);
   const byName = new Map();
   if (res && Array.isArray(res.results)) for (const r of res.results) if (r && r.login) byName.set(r.login, r);
   return { res, byName };
@@ -1163,7 +1185,7 @@ function timeout(ms, value) {
  * Measure one account (by key, login id, label or email) or "all".
  * -> {results: [MeasureResult]}
  */
-async function measure(target, { allowRefresh = false, probe = false, retryDead = false, now = Date.now(), deps, only } = {}) {
+async function measure(target, { allowRefresh = false, probe = false, retryDead = false, now = Date.now(), deps, only, probeEnv: probeEnvOpt = null } = {}) {
   let b;
   try {
     b = await build({ now, deps });
@@ -1255,7 +1277,7 @@ async function measure(target, { allowRefresh = false, probe = false, retryDead 
   let cofP = Promise.resolve([]);
   if (cofJobs.length) {
     const names = [...new Set(cofJobs.map((j) => feedLoginName(j.plan.login)))];
-    cofP = measureCofounder(names, { probe, d }).then(({ res, byName }) =>
+    cofP = measureCofounder(names, { probe, d, env: probeEnvOpt }).then(({ res, byName }) =>
       cofJobs.map(({ acc, plan }) => {
         const name = feedLoginName(plan.login);
         const r = byName.get(name);
@@ -1339,10 +1361,90 @@ async function autoMeasure({ now = Date.now(), deps, only } = {}) {
   return measure('all', { allowRefresh: false, probe: false, now, deps, only: due.map((a) => a.key) });
 }
 
+// --- native probe (policy tick only) ----------------------------------------------
+
+// The command COFOUNDER's reset watch runs (ops/reset_watch.py _probe): one
+// tiny headless Haiku turn in the login's dir so its own CLI renews its token.
+const PROBE_BIN = '/opt/homebrew/bin/claude';
+const PROBE_ARGS = [
+  '-p', 'ok', '--model', 'claude-haiku-5-5', '--max-budget-usd', '0.05', '--permission-mode', 'dontAsk',
+  '--tools', '', '--strict-mcp-config', '--mcp-config', '{"mcpServers":{}}', '--settings', '{"disableAllHooks": true}',
+];
+const PROBE_TIMEOUT_MS = 120 * 1000;
+
+const PROBE_PATH = '/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin';
+const PROBE_INHERIT = ['HOME', 'USER', 'LOGNAME', 'LANG', 'TMPDIR'];
+
+/**
+ * env for the probe, built from scratch: HOME, USER, LOGNAME, LANG, TMPDIR from
+ * `base`, a fixed PATH, CLAUDE_SWITCH_ACTIVE=1 and, for a non-shared home, its
+ * CLAUDE_CONFIG_DIR. Nothing else is inherited (no ANTHROPIC_*, CLAUDE_CODE_*,
+ * HERDR_*): a tick run from inside a session cannot lend the probe its login.
+ */
+function probeEnv(kind, dir, base = process.env) {
+  const env = {};
+  for (const k of PROBE_INHERIT) if (base && typeof base[k] === 'string') env[k] = base[k];
+  env.PATH = PROBE_PATH;
+  env.CLAUDE_SWITCH_ACTIVE = '1';
+  if (kind !== 'shared') env.CLAUDE_CONFIG_DIR = dir;
+  return env;
+}
+
+function runProbe(kind, dir, deps = {}) {
+  const exec = deps.probeExec || childProcess.execFile;
+  const cwd = path.join(cfg.switchHome, 'probe');
+  return new Promise((resolve) => {
+    try {
+      ensureDir(cwd, 0o700);
+      const child = exec(PROBE_BIN, PROBE_ARGS.slice(), { cwd, env: probeEnv(kind, dir, deps.env), timeout: PROBE_TIMEOUT_MS, encoding: 'utf8', maxBuffer: 4 * 1024 * 1024 }, (err) => {
+        if (!err) return resolve({ ok: true, error: null });
+        resolve({ ok: false, error: err.killed ? 'timed out after 120 s' : `exit ${err.code != null ? err.code : '?'}` });
+      });
+      // stdin ignored: closed at once, as subprocess.DEVNULL in the Python original.
+      if (child && child.stdin) child.stdin.end();
+    } catch (e) {
+      resolve({ ok: false, error: `spawn: ${String((e && e.message) || e)}`.slice(0, 200) });
+    }
+  });
+}
+
+/**
+ * Probe one Keychain login that is read natively (not through the COFOUNDER
+ * feed): run the probe in its dir, then measure it through its Keychain item.
+ * The Keychain's new expiry decides whether the probe renewed the token, not
+ * the turn's exit code. -> MeasureResult-like {login, state, stateReason, probed, probeOk, ...}
+ */
+async function probeHome(loginId, { now = Date.now(), deps } = {}) {
+  const out = { login: loginId, state: 'unknown', stateReason: null, probed: false, probeOk: false, probeError: null, via: loginId, identity: { email: null, accountUuid: null, matches: null } };
+  let b;
+  try {
+    b = await build({ now, deps });
+  } catch (e) {
+    return Object.assign(out, { stateReason: String((e && e.message) || e) });
+  }
+  const login = b.internal.logins.get(loginId);
+  if (!login || login.internal.source !== 'native' || (login.rec.kind !== 'shared' && login.rec.kind !== 'env')) {
+    return Object.assign(out, { stateReason: 'not a natively read Keychain login' });
+  }
+  const acc = b.data.accounts.find((a) => a.logins.some((l) => l.id === loginId));
+  const t0 = Date.now();
+  const ran = await runProbe(login.rec.kind, login.internal.dir, deps || {});
+  out.probed = true;
+  out.probeOk = ran.ok;
+  out.probeError = ran.error;
+  const kc = await keychainOauth(login.internal.service, b.d);
+  const r = await measureKeychainOauth({ def: { id: loginId }, found: kc.found, error: kc.error, oauth: kc.oauth || {} }, acc, { now: now + (Date.now() - t0), d: b.d, via: `${loginId} (Keychain, after probe)` });
+  return Object.assign(out, { state: r.state, stateReason: r.stateReason || null, via: r.via || out.via, identity: r.identity || out.identity, throttled: !!r.throttled });
+}
+
 module.exports = {
   collect,
   measure,
   autoMeasure,
+  probeHome,
+  probeEnv,
+  PROBE_BIN,
+  PROBE_ARGS,
   // exported for tests and the CLI
   mergeWindows,
   attributeSamples,

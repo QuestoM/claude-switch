@@ -110,6 +110,34 @@ function status() {
 }
 
 /**
+ * The home this relay runs in (SPEC 12.1 item 8): "shared" when
+ * CLAUDE_CONFIG_DIR is unset or is ~/.claude, else the basename of that dir.
+ * A sample from another home describes another login: consumers that act for
+ * the active vault account skip it.
+ */
+function homeOf(env = process.env, homeDir = cfg.home) {
+  const raw = env && env.CLAUDE_CONFIG_DIR ? String(env.CLAUDE_CONFIG_DIR).trim() : '';
+  if (!raw) return 'shared';
+  const dir = path.resolve(raw);
+  if (dir === path.join(homeDir, '.claude')) return 'shared';
+  return path.basename(dir) || 'shared';
+}
+
+/** The per-session sample the relay writes. Pure; exported for tests. */
+function sampleOf(parsed, { now, ppid, home }) {
+  const rl = (parsed && parsed.rate_limits) || {};
+  const sessionId = parsed && (parsed.session_id || parsed.sessionId);
+  return {
+    ts: now,
+    session_id: sessionId || null,
+    ppid,
+    home,
+    five_hour: rl.five_hour || null,
+    seven_day: rl.seven_day || null,
+  };
+}
+
+/**
  * The relay itself. Reads all of stdin, writes rate state, renders.
  * MUST NOT throw — a crashing statusLine command clutters the TUI.
  */
@@ -124,23 +152,20 @@ function runRelay() {
     } catch (_) {
       /* ignore malformed input */
     }
+    let home = 'shared';
+    try {
+      home = homeOf();
+    } catch (_) {}
 
     // 1. Persist this session's rate-limit state for the runner. Each session
     //    writes its own file so concurrent sessions never clobber each other.
     try {
-      const rl = (parsed && parsed.rate_limits) || {};
-      const sessionId = parsed && (parsed.session_id || parsed.sessionId);
+      const sample = sampleOf(parsed, { now: nowMs(), ppid: process.ppid, home });
       ensureSwitchHome();
       ensureDir(cfg.rateDir, 0o700);
-      const name = sessionId ? String(sessionId) : `pid-${process.ppid}`;
+      const name = sample.session_id ? String(sample.session_id) : `pid-${process.ppid}`;
       const safeName = name.replace(/[^A-Za-z0-9._-]/g, '_');
-      writeJsonLocked(path.join(cfg.rateDir, `${safeName}.json`), {
-        ts: nowMs(),
-        session_id: sessionId || null,
-        ppid: process.ppid,
-        five_hour: rl.five_hour || null,
-        seven_day: rl.seven_day || null,
-      });
+      writeJsonLocked(path.join(cfg.rateDir, `${safeName}.json`), sample);
       pruneSamples();
     } catch (_) {
       /* never block the status line on our bookkeeping */
@@ -161,7 +186,7 @@ function runRelay() {
 
     let out;
     try {
-      out = render(parsed, buildContext(), chained);
+      out = render(parsed, buildContext(home), chained);
     } catch (_) {
       out = chained || defaultLine(parsed);
     }
@@ -212,10 +237,11 @@ function pruneSamples() {
  * Everything render() needs beyond the stdin JSON. Each piece is best-effort:
  * a failure yields nulls and render degrades to what it has.
  */
-function buildContext() {
+function buildContext(home = 'shared') {
   const ctx = {
     mode: view.DEFAULT_MODE,
     url: null,
+    home,
     activeId: null,
     accounts: [],
     moreAccounts: 0,
@@ -235,7 +261,8 @@ function buildContext() {
     ctx.activeId = vault.readActiveId();
   } catch (_) {}
   try {
-    if (ctx.activeId) ctx.estimate = estimate.load(ctx.activeId);
+    // Another home's session is not on the active vault account: no estimate of it.
+    if (ctx.activeId && home === 'shared') ctx.estimate = estimate.load(ctx.activeId);
   } catch (_) {}
 
   // Only the full view needs the account roster; parse the vault only then, and
@@ -323,7 +350,8 @@ function modelName(parsed) {
 function render(parsed, ctx, chained) {
   const fh = windowInfo(parsed, 'five_hour');
   const sd = windowInfo(parsed, 'seven_day');
-  const account = ctx.activeId ? ` · ${ctx.activeId}` : '';
+  const label = ctx.home && ctx.home !== 'shared' ? ctx.home : ctx.activeId;
+  const account = label ? ` · ${label}` : '';
 
   let header;
   if (ctx.mode === 'compact') {
@@ -408,6 +436,9 @@ module.exports = {
   isOurs,
   // exported for tests
   render,
+  homeOf,
+  sampleOf,
+  buildContext,
   bar,
   fmtReset,
   osc8,
