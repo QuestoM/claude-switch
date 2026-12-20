@@ -26,7 +26,7 @@ const H = 60 * MIN;
 const ROUTE_FRESH_MS = 20 * MIN;
 // A tick is bounded by 90 s plus a 150 s probe: a lock older than 6 minutes
 // with a live pid is stale (its holder is stuck), as is one whose pid is dead.
-const LOCK_STALE_MS = 6 * MIN;
+const LOCK_STALE_MS = 8 * MIN; // above the longest tick: 90 s + probe 155 s + rescue 200 s
 const PROBE_MIN_INTERVAL_MS = 6 * H;
 const TICK_DEADLINE_MS_DEFAULT = 90 * 1000;
 
@@ -59,6 +59,7 @@ function policyConfig(deps) {
   const out = Object.assign({}, policy.DEFAULTS, { probeMinIntervalMs: PROBE_MIN_INTERVAL_MS, alertCommand: null });
   out.tickDeadlineMs = TICK_DEADLINE_MS_DEFAULT;
   for (const k of ['floorPct', 'freshMs', 'loginMarginMs', 'probeMinIntervalMs', 'tickDeadlineMs']) if (typeof p[k] === 'number' && Number.isFinite(p[k])) out[k] = p[k];
+  if (p.rescue === false) out.rescue = false;
   if (Array.isArray(p.alertCommand) && p.alertCommand.length && p.alertCommand.every((x) => typeof x === 'string')) out.alertCommand = p.alertCommand.slice();
   return out;
 }
@@ -676,7 +677,7 @@ async function runProbe(h, { now, deps }) {
 // --- bounded stages and the per-tick line --------------------------------------------------
 
 // probe: 155 s, so the probe's own 120 s / 150 s group kills fire first.
-const STAGE_MS = { shared: 12 * 1000, collect: 20 * 1000, measure: 30 * 1000, measureEach: 15 * 1000, alert: 22 * 1000, probe: 155 * 1000 };
+const STAGE_MS = { shared: 12 * 1000, collect: 20 * 1000, measure: 30 * 1000, measureEach: 15 * 1000, alert: 22 * 1000, probe: 155 * 1000, rescue: 200 * 1000 };
 const TICK_DEADLINE_MS = 90 * 1000;
 const POLICY_LOG_MAX = 2 * 1024 * 1024;
 const POLICY_LOG_KEEP = 500 * 1024;
@@ -757,7 +758,7 @@ function policyLog(line, { file = policyLogFile(), max = POLICY_LOG_MAX, keep = 
 
 /** The per-tick line: ISO time, total, per-stage ms, measured, timeouts, main/fable. */
 function tickLine(t) {
-  const st = ['lock', 'shared', 'collect1', 'measure', 'collect2', 'decide', 'write', 'probe'].map((k) => `${k}=${t.stages[k] == null ? '-' : t.stages[k]}`).join(' ');
+  const st = ['lock', 'shared', 'collect1', 'measure', 'collect2', 'decide', 'write', 'probe', 'rescue'].map((k) => `${k}=${t.stages[k] == null ? '-' : t.stages[k]}`).join(' ');
   const r = t.route;
   return [
     `${new Date(t.startedAt).toISOString()} policy tick${t.dryRun ? ' (dry run)' : ''}`,
@@ -769,6 +770,7 @@ function tickLine(t) {
     `timedOut=${t.timedOut.length ? t.timedOut.join(',') : 'none'}`,
     `main=${r && r.main ? r.main.home : 'none'}`,
     `fable=${r && r.fable ? r.fable.home : 'none'}`,
+    t.rescue ? `rescue=${t.rescue.stuck} stuck, ${t.rescue.moved.length} moved${t.rescue.moved.length ? ` (${t.rescue.moved.join(', ')})` : ''}` : null,
     t.skipped ? `skipped=${t.skipped}` : null,
   ]
     .filter(Boolean)
@@ -1011,6 +1013,23 @@ async function tick({ now = null, dryRun = false, measure = false, deps = {} } =
       }
       out.stages.probe = Date.now() - t;
     }
+
+    // 7. rescue: panes on any home stopped by a usage or Fable limit move by the rule
+    //    (src/rescue.js). Only the CLI tick passes the real one (deps.rescue);
+    //    a tick called from code (tests, the panel) never touches a pane.
+    //    Off with policy.rescue: false.
+    const rescueFn = conf.rescue !== false && typeof deps.rescue === 'function' ? deps.rescue : null;
+    if (rescueFn && out.route) {
+      t = Date.now();
+      const rr = await stage(STAGE_MS.rescue, () => rescueFn(out.route));
+      out.stages.rescue = Date.now() - t;
+      if (rr.ok && rr.value) {
+        const v = rr.value;
+        out.rescue = { checked: v.checked, stuck: v.stuck.length, moved: v.moved.map((m) => `${m.pane}->${m.newPane || '?'}@${m.to}`), skipped: v.skipped.map((m) => `${m.pane}: ${m.why}`), errors: v.errors };
+        for (const m of v.skipped) log(`rescue: ${m.pane} stuck on "${m.hit.line}", not moved: ${m.why}`);
+        for (const e of v.errors) log(`rescue: ${e}`);
+      } else out.timedOut.push(rr.timedOut ? 'rescue' : `rescue(${rr.error})`);
+    }
     return finishLine();
   } finally {
     if (!dryRun) releaseLock();
@@ -1120,7 +1139,7 @@ async function cli(argv) {
   if (sub === 'tick') {
     let code = 0;
     try {
-      const r = await tick({ dryRun: has('--dry-run'), measure: has('--measure') });
+      const r = await tick({ dryRun: has('--dry-run'), measure: has('--measure'), deps: has('--dry-run') || has('--no-rescue') ? {} : { rescue: (route) => require('./rescue').rescue(route) } });
       if (has('--json')) w(JSON.stringify(r, null, 2));
       else if (process.stdout.isTTY || r.dryRun) {
         // Under launchd stdout is policy.log, which already got the tick's line.

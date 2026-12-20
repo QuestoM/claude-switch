@@ -492,7 +492,7 @@ function help() {
       `  claude-switch ui --url | --stop print the panel URL (with its token) / stop the server\n` +
       `  claude-switch app install|uninstall|status    build/remove/inspect /Applications/Claude Switch.app\n` +
       `  claude-switch usage [label] [--json] [--no-measure] [--refresh]  accounts and their windows, measured\n` +
-      `  claude-switch policy tick [--json]  measure, decide and write route.json (what the policy job runs)\n` +
+      `  claude-switch policy tick [--json] [--no-rescue]  measure, decide, write route.json, move limit-stuck panes (the policy job)\n` +
       `  claude-switch policy tick --dry-run [--measure] [--json]  the would-be route from stored readings, read only;\n` +
       `                                  --measure also measures due logins first (that writes the usage store)\n` +
       `  claude-switch policy status [--json] | explain   the route: main, Fable, next switch, every candidate\n` +

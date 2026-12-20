@@ -148,6 +148,25 @@ SharedLogin = {                       // <state dir>/shared-login.json, 0600, ne
 }
 ```
 
+### 4a. Rescue of panes stopped by a limit (`src/rescue.js`, since 20.12.2026)
+
+The route only places new work; a running session is bound to its account. So
+the CLI tick ends with a rescue: every herdr claude pane that is not working and
+whose latest output is a limit message ("You've hit your Fable limit", "You've
+hit your limit", "... limit reached · resets") is moved by the rule, on any home
+(quds2 and the other Fable envs included). Fable work goes to `route.fable`; with
+`fable` null, to `route.main` on Opus 5.5; other work to `route.main` with its
+model. Never to the same account with the same model.
+
+The move: split a pane beside it (same tab, same cwd), close the stuck pane,
+`claude --resume <session>` on the target home (session id from
+`<home>/sessions/<pid>.json`), answer Claude Code's "belongs to another account"
+chooser with "Copy to ... and continue" (the copy has a new session id), then one
+short prompt so the work continues. At most 3 moves a tick; a session is not
+moved again for 30 minutes (`~/.claude-switch/rescues.json`). Only the CLI tick
+rescues (`tick()` called from code never touches a pane); `policy.rescue: false`
+in config.json turns it off; `policy tick --no-rescue` skips it once.
+
 ## 5. Homes and the launcher (owner: homes agent)
 
 ```js

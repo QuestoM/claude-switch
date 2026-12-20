@@ -617,10 +617,10 @@ test('the tick lock: a held lock makes the second tick exit quietly; a stale or 
   assert(held.skipped, 'a live pid holds it at 5 minutes (90 s + a 150 s probe fit)');
   assert(/pid \d+, held 30\d s/.test(held.skipped), 'the skip line names the holder and its age: ' + held.skipped);
   assert(/skipped=another tick holds the lock/.test(held.line), 'and it is the tick line');
-  fs.writeFileSync(tickMod.lockFile(), JSON.stringify({ pid: process.ppid, at: Date.now() - 6 * MIN - 1000 }));
+  fs.writeFileSync(tickMod.lockFile(), JSON.stringify({ pid: process.ppid, at: Date.now() - 8 * MIN - 1000 }));
   const r2 = await tickMod.tick({ now: NOW, deps });
   assert.strictEqual(r2.skipped, null, 'stale after 6 minutes with a live pid');
-  assert.strictEqual(tickMod.LOCK_STALE_MS, 6 * MIN);
+  assert.strictEqual(tickMod.LOCK_STALE_MS, 8 * MIN);
   assert(!fs.existsSync(tickMod.lockFile()), 'released');
   fs.writeFileSync(tickMod.lockFile(), JSON.stringify({ pid: 999999, at: Date.now() }));
   const r3 = await tickMod.tick({ now: NOW, deps: Object.assign({}, deps, { pidAlive: () => false }) });
@@ -877,7 +877,7 @@ test('one line per tick in policy.log: time, total, stages, measured, timeouts, 
   assert.strictEqual(lines.length, 1);
   const l = lines[0];
   assert.strictEqual(l, r.line);
-  assert(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z policy tick \| total=\d+ms \| lock=\d+ shared=- collect1=\d+ measure=\d+ collect2=\d+ decide=\d+ write=\d+ probe=- \| sharedLogin=- \| gather=ok \| measured=1 \| timedOut=none \| main=shared \| fable=shared$/.test(l), l);
+  assert(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z policy tick \| total=\d+ms \| lock=\d+ shared=- collect1=\d+ measure=\d+ collect2=\d+ decide=\d+ write=\d+ probe=- rescue=- \| sharedLogin=- \| gather=ok \| measured=1 \| timedOut=none \| main=shared \| fable=shared$/.test(l), l);
   const dry = await tickMod.tick({ now: NOW, dryRun: true, deps });
   assert(/\(dry run\)/.test(dry.line));
   assert.strictEqual(fs.readFileSync(tickMod.policyLogFile(), 'utf8').trim().split('\n').length, 1, 'a dry run writes no line');
@@ -1497,6 +1497,25 @@ test('the tick reconciles the shared login first, bounded; its outcome is in the
   const dry = tickDeps(data, { sharedLogin: { reconcile: async () => (called++, { action: 'none' }) } });
   await tickMod.tick({ now: NOW, dryRun: true, deps: dry.deps });
   assert.strictEqual(called, 0);
+  cleanState();
+});
+
+test('the tick hands the route it wrote to the rescue, last; a dry run and a code-called tick never rescue', async () => {
+  cleanState();
+  const seen = [];
+  const { deps } = tickDeps(livePicture(NOW), { rescue: async (route) => (seen.push(route), { checked: 2, stuck: [{ pane: 'a' }], moved: [{ pane: 'a', newPane: 'b', to: 'gmail-max' }], skipped: [], errors: [] }) });
+  const r = await tickMod.tick({ now: NOW, deps });
+  assert.strictEqual(seen.length, 1);
+  assert.strictEqual(seen[0].main.home, r.route.main.home);
+  assert(/rescue=1 stuck, 1 moved \(a->b@gmail-max\)/.test(r.line), r.line);
+  await tickMod.tick({ now: NOW, dryRun: true, deps });
+  assert.strictEqual(seen.length, 1, 'a dry run does not rescue');
+  const off = tickDeps(livePicture(NOW), { rescue: async () => { throw new Error('must not run'); }, config: Object.assign({}, LIVE_CONFIG, { policy: Object.assign({}, LIVE_CONFIG.policy || {}, { rescue: false }) }) });
+  const r2 = await tickMod.tick({ now: NOW, deps: off.deps });
+  assert(!r2.rescue, 'policy.rescue false turns it off');
+  const plain = tickDeps(livePicture(NOW));
+  const r3 = await tickMod.tick({ now: NOW, deps: plain.deps });
+  assert.strictEqual(r3.stages.rescue, undefined, 'no deps.rescue, no rescue');
   cleanState();
 });
 
