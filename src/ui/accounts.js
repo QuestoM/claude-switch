@@ -510,7 +510,8 @@ function vaultLoginState(a, now) {
     return { state: 'invalid', reason: `${since}${BY_DATE}${when}`, byDate: true };
   }
   if (a.invalidSince) {
-    return { state: 'invalid', reason: `כניסה מתה מאז ${fmtLocal(a.invalidSince)} (${a.invalidReason || 'נדחתה'})` };
+    const lives = a.livesInHome && a.livesInHome.home ? `; החשבון חי עכשיו בבית ${a.livesInHome.home}` : '';
+    return { state: 'invalid', reason: `כניסה מתה מאז ${fmtLocal(a.invalidSince)} (${a.invalidReason || 'נדחתה'})${lives}` };
   }
   if (!a.credentials || !m.hasRefresh) return { state: 'no_login', reason: 'אין כניסה שמורה בכספת' };
   if (!m.hasAccess || m.expiresAt == null || m.expiresAt <= now + ACCESS_SLACK_MS) {
@@ -581,7 +582,8 @@ async function build({ now, deps, forPolicy = false }) {
       const reason = fs0.reason;
       const def = defs.find((x) => x.id === id) || { dir: l.dir };
       const ident = def.dir ? identityFromDir(d, Object.assign({ kind: isShared ? 'shared' : 'env' }, def)) : null;
-      const label = isShared ? l.switch_label || activeId || 'shared' : l.name;
+      // A home is named by its directory; the vault slot's name is shown only as "רשומה בכספת בשם X".
+      const label = isShared ? 'shared' : l.name;
       const email = typeof l.label === 'string' && l.label.includes('@') && !l.label.startsWith('claude-switch:') ? l.label : null;
       logins.push({
         key: l.account || `login:${id}`,
@@ -640,7 +642,7 @@ async function build({ now, deps, forPolicy = false }) {
       rec: {
         id: def.id,
         kind: def.kind,
-        label: def.kind === 'shared' ? activeId || 'shared' : def.name,
+        label: def.kind === 'shared' ? 'shared' : def.name,
         activeShared: false,
         state: st.state,
         stateReason: st.reason,
@@ -707,11 +709,20 @@ async function build({ now, deps, forPolicy = false }) {
       },
     });
   }
+  // The shared login's account is what its credential says. When the vault's
+  // active slot is another account, src/shared-login.js files it on its next
+  // run; until then say only what is known, and when it is tried again.
+  const sl = readSharedLoginState(d);
   if (activeId && shared && sharedKey) {
     const va = (v.accounts || []).find((a) => a.id === activeId);
     const vu = va && va.identity && va.identity.accountUuid;
     if (vu && vu !== sharedKey) {
-      shared.rec.stateReason = `ה-Keychain המשותף שייך לחשבון אחר מזה ש-claude-switch רשם (${activeId})`;
+      const lr = sl && sl.lastResult;
+      if (lr && (lr.action === 'unknown' || lr.action === 'busy')) {
+        shared.rec.stateReason = `עוד לא נקבע של מי הכניסה ב-Keychain המשותף (${lr.action === 'busy' ? 'הכספת הייתה תפוסה' : 'השרת לא ענה'}); ניסיון נוסף ${lr.nextTryAt ? `ב-${fmtLocal(lr.nextTryAt)}` : 'בבדיקה הבאה'}`;
+      } else {
+        shared.rec.stateReason = 'הכניסה ב-Keychain המשותף עוד לא נקלטה בכספת; היא תיקלט בבדיקה הבאה';
+      }
     }
   }
 
@@ -816,7 +827,7 @@ async function build({ now, deps, forPolicy = false }) {
     const m = planMeasure(group, now, shared);
     const acc = {
       key,
-      email: pick('email'),
+      email: emailOf(key, group, store, sl),
       org: pick('org'),
       plan: pick('plan'),
       logins: group.map((l) => l.rec).sort((a, b) => ({ shared: 0, env: 1, vault: 2 })[a.kind] - ({ shared: 0, env: 1, vault: 2 })[b.kind] || a.label.localeCompare(b.label)),
@@ -837,12 +848,70 @@ async function build({ now, deps, forPolicy = false }) {
     internal.accounts.set(key, { group, plan: m, readings });
     for (const l of group) internal.logins.set(l.rec.id, l);
   }
+  const foreign = foreignSessions(d, logins);
+  if (foreign.size) {
+    const emailBy = new Map(accounts.filter((a) => a.email).map((a) => [a.key, a.email]));
+    for (const l of logins) {
+      const f = foreign.get(l.rec.id);
+      if (f) l.rec.foreignSessions = f.map((x) => ({ accountUuid: x.accountUuid, email: emailBy.get(x.accountUuid) || null, count: x.count }));
+    }
+  }
   const rankA = (a) => (a.logins.some((l) => l.kind === 'shared') ? 0 : a.logins.some((l) => l.kind === 'env') ? 1 : 2);
   accounts.sort((a, b) => rankA(a) - rankA(b) || String(a.email || a.key).localeCompare(String(b.email || b.key)));
 
   const data = { accounts, cofounder: { available: cofAvailable && !cofError, error: cofError } };
   if (errors.length) data.error = errors.join('; ');
   return { data, internal, vaultSnapshot: v, activeId, d };
+}
+
+/** <state dir>/shared-login.json (src/shared-login.js), or null. */
+function readSharedLoginState(d) {
+  const j = readJson(d.fs, path.join(cfg.switchHome, 'shared-login.json'));
+  return j && typeof j === 'object' ? j : null;
+}
+
+/**
+ * An account's email, by its accountUuid only: the profile answer recorded
+ * at measurement, else a home's identity file naming this uuid (native or
+ * through the feed), else shared-login.json, else a vault slot's identity
+ * with this uuid. Never a label or vault.activeId.
+ */
+function emailOf(key, group, store, sl) {
+  const uuid = isUuid(key) ? key : null;
+  if (uuid && store && store.identity && store.identity.accountUuid === uuid && store.identity.email) return store.identity.email;
+  for (const src of ['native', 'cofounder']) for (const l of group) if (l.internal.source === src && l.internal.email) return l.internal.email;
+  if (uuid && sl) {
+    if (sl.current && sl.current.accountUuid === uuid && sl.current.email) return sl.current.email;
+    for (const g of Object.values(sl.generations || {})) if (g && g.accountUuid === uuid && g.email) return g.email;
+  }
+  for (const l of group) if (l.internal.source === 'vault' && l.internal.email) return l.internal.email;
+  return null;
+}
+
+/**
+ * Sessions of a home whose transcript's session-owner is not the account the
+ * home holds now (a /login in that dir changed it): they ask to choose an
+ * account at their next message. -> Map loginId -> [{accountUuid, count}]
+ */
+function foreignSessions(d, logins) {
+  const out = new Map();
+  if (!d.sessions || !Array.isArray(d.sessions.sessions)) return out;
+  for (const s of d.sessions.sessions) {
+    const id = s && s.login && s.login.id;
+    if (!id || !s.sessionId) continue;
+    const l = logins.find((x) => x.rec.id === id && x.rec.kind !== 'vault');
+    if (!l || !l.internal.dir || !isUuid(l.key)) continue;
+    const tr = transcriptOf(d, l.internal.dir, s.sessionId, s.cwd || null);
+    if (!tr) continue;
+    const owner = sessionOwner(d, tr, s.sessionId);
+    if (!owner || owner === l.key) continue;
+    if (!out.has(id)) out.set(id, new Map());
+    const m = out.get(id);
+    m.set(owner, (m.get(owner) || 0) + 1);
+  }
+  const res = new Map();
+  for (const [id, m] of out) res.set(id, [...m].map(([accountUuid, count]) => ({ accountUuid, count })));
+  return res;
 }
 
 /** Per kind, the newest raw measured reading: {kind, percent, resetsAt, at, via}. Nothing filtered by age. */
@@ -907,11 +976,13 @@ function windowsFromParsed(parsed, at, via) {
   return (parsed || []).map((w) => ({ kind: w.kind, percent: w.percent, resetsAt: w.resetsAt, at, via, scopeName: w.scopeName }));
 }
 
-function storeReading(key, email, { at, state, via, windows, windowStartedAt, keepReadings }) {
+function storeReading(key, email, { at, state, via, windows, windowStartedAt, keepReadings, identity }) {
   const prev = readJson(fs, storeFile(key)) || {};
   const next = {
     key,
     email: email || prev.email || null,
+    // what the profile server said about the token measured (the measurement identity)
+    identity: identity && identity.accountUuid === key ? identity : prev.identity && prev.identity.accountUuid === key ? prev.identity : null,
     updatedAt: at,
     readings: keepReadings ? prev.readings || [] : windows,
     windowStartedAt: windowStartedAt != null ? windowStartedAt : prev.windowStartedAt || null,
@@ -959,7 +1030,8 @@ async function measureWithToken(token, { key, email, via, holder, now, d, expect
       if (p.accountUuid && isUuid(p.accountUuid)) out.storeKey = p.accountUuid;
       if (matches === false) out.stateReason = `הטוקן שייך לחשבון אחר: ${p.emailAddress || p.accountUuid}`;
     }
-    storeReading(out.storeKey, out.identity.email || email, { at: now, state: 'ok', via, windows: windowsFromParsed(r.windows, now, via), windowStartedAt: r.windowStartedAt });
+    const ident = out.identity.accountUuid ? { accountUuid: out.identity.accountUuid, email: out.identity.email, at: now } : null;
+    storeReading(out.storeKey, out.identity.email || email, { at: now, state: 'ok', via, windows: windowsFromParsed(r.windows, now, via), windowStartedAt: r.windowStartedAt, identity: ident });
   } else {
     storeReading(key, email, { at: now, state: r.state, via, keepReadings: true });
   }
@@ -1620,6 +1692,11 @@ module.exports = {
   sessionOwner,
   PROBE_BIN,
   PROBE_ARGS,
+  // the vault-write discipline, shared with src/shared-login.js
+  resolveDeps,
+  takeRefreshLock,
+  releaseRefreshLock,
+  otherVaultWriter,
   // exported for tests and the CLI
   mergeWindows,
   attributeSamples,

@@ -241,6 +241,37 @@ function stayMain(pm, cands, sinceOf) {
 }
 
 /**
+ * One home per account (homes without an accountKey stand alone). Among the
+ * homes of one account, those whose login passes (and that may be main) are
+ * preferred; of them: the home that is main in the previous route, else the
+ * one whose login ends latest, else the shared home, else the first by name.
+ * -> [{home, same: [names of the other homes of that account]}], in home order.
+ */
+function representatives(sorted, { now, c, prevMainHome }) {
+  const groups = new Map();
+  for (const h of sorted) {
+    const k = h.accountKey ? `acct:${h.accountKey}` : `home:${h.home}`;
+    if (!groups.has(k)) groups.set(k, []);
+    groups.get(k).push(h);
+  }
+  const out = [];
+  for (const list of groups.values()) {
+    if (list.length === 1) {
+      out.push({ home: list[0], same: [] });
+      continue;
+    }
+    const loginOk = (h) => !loginTests(h, now, c, usable(h.weekly, now, c.freshMs));
+    const mainOk = (h) => loginOk(h) && !(h.roles && h.roles.main === false);
+    const pool = list.filter(mainOk).length ? list.filter(mainOk) : list.filter(loginOk).length ? list.filter(loginOk) : list;
+    const ends = pool.filter((h) => typeof h.loginExpiresAt === 'number');
+    const latest = ends.length ? ends.slice().sort((a, b) => b.loginExpiresAt - a.loginExpiresAt)[0] : null;
+    const rep = pool.find((h) => h.home === prevMainHome) || latest || pool.find((h) => h.home === 'shared') || pool[0];
+    out.push({ home: rep, same: list.filter((h) => h !== rep).map((h) => h.home) });
+  }
+  return out.sort((a, b) => (a.home.home < b.home.home ? -1 : a.home.home > b.home.home ? 1 : 0));
+}
+
+/**
  * -> Route without tickAt (the tick adds it).
  *   homes:  [{home, dir, accountKey, email, roles, loginState, loginExpiresAt, weekly, fableWindow, fiveHour,
  *             lastWeekly?, measure?: {state, at}}]   (the last two only sharpen the reason text)
@@ -250,7 +281,10 @@ function decide({ homes = [], now, prev = null, config = {}, parked = [] } = {})
   const c = Object.assign({}, DEFAULTS, pickDefined(config));
   if (typeof now !== 'number' || !Number.isFinite(now)) throw new Error('decide: now is required');
   const sorted = (homes || []).filter((h) => h && h.home).slice().sort((a, b) => (a.home < b.home ? -1 : a.home > b.home ? 1 : 0));
-  const cands = sorted.map((h) => evaluate(h, now, c));
+  const prevMainHome = prev && prev.main ? prev.main.home : null;
+  // Candidates are accounts: the homes that hold one account are one candidate.
+  const reps = representatives(sorted, { now, c, prevMainHome });
+  const cands = reps.map((r) => Object.assign(evaluate(r.home, now, c), { sameAccount: r.same }));
 
   const mainPool = cands.filter((x) => x.main.eligible).sort(byReset((x) => x.weekly));
   const fablePool = cands.filter((x) => x.fable.eligible).sort(byReset((x) => x.fableWindow));
@@ -283,9 +317,9 @@ function decide({ homes = [], now, prev = null, config = {}, parked = [] } = {})
     const later = Object.assign({}, c, { freshMs: Infinity });
     const today = (h) =>
       Object.assign({}, h, { weekly: usable(h.weekly, now, c.freshMs), fableWindow: usable(h.fableWindow, now, c.freshMs), fiveHour: usable(h.fiveHour, now, c.freshMs) });
-    const pool = sorted
-      .map((h) => evaluate(today(h), at, later))
-      .filter((x) => x.main.eligible && x.home !== main.home)
+    const pool = reps
+      .map((r) => evaluate(today(r.home), at, later))
+      .filter((x) => x.main.eligible && x.home !== main.home && !(main.accountKey && x.accountKey === main.accountKey))
       .sort(byReset((x) => x.weekly));
     next = { at, reason: 'main_resets', then: pool.length ? { home: pool[0].home, email: pool[0].email } : null };
   }
@@ -354,11 +388,12 @@ function explain(route) {
   for (const c of route.candidates || []) {
     const m = c.main.eligible ? 'מועמד' : c.main.reasonText;
     const f = c.fable.eligible ? 'מועמד' : c.fable.reasonText;
-    out.push(`  ${label(c)}${c.email && c.home !== 'shared' ? ` (${c.email})` : ''}: ראשי - ${m}; Fable - ${f}. ${readingHe('שבועי', c.weekly, ref)}; ${readingHe('Fable', c.fableWindow, ref)}${c.fiveHour ? `; ${readingHe('5 שעות', c.fiveHour, ref)}` : ''}`);
+    const same = (c.sameAccount || []).length ? ` (אותו חשבון גם ב: ${c.sameAccount.join(', ')})` : '';
+    out.push(`  ${label(c)}${c.email && c.home !== 'shared' ? ` (${c.email})` : ''}${same}: ראשי - ${m}; Fable - ${f}. ${readingHe('שבועי', c.weekly, ref)}; ${readingHe('Fable', c.fableWindow, ref)}${c.fiveHour ? `; ${readingHe('5 שעות', c.fiveHour, ref)}` : ''}`);
   }
   if ((route.parked || []).length) {
     out.push('חשבונות בכספת בלי בית (לא נבחרים):');
-    for (const p of route.parked) out.push(`  ${p.vaultId}${p.email ? ` (${p.email})` : ''}: ${p.why}`);
+    for (const p of route.parked) out.push(`  ${p.vaultId}${p.email ? ` (${p.email})` : ''}: ${p.reasonText ? `${p.reasonText}; ` : ''}${p.why}${p.renewCommand ? `; לחידוש, בטרמינל: ${p.renewCommand}` : ''}`);
   }
   return out;
 }
@@ -418,4 +453,4 @@ function logLine(prev, route) {
   return `policy: ${segs.join(' ; ')}`;
 }
 
-module.exports = { decide, explain, logLine, DEFAULTS, FABLE_NONE, usable, ddmm, hhmm, heAge, label };
+module.exports = { decide, explain, logLine, DEFAULTS, FABLE_NONE, usable, ddmm, hhmm, heAge, label, representatives };

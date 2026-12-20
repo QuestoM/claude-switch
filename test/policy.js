@@ -877,7 +877,7 @@ test('one line per tick in policy.log: time, total, stages, measured, timeouts, 
   assert.strictEqual(lines.length, 1);
   const l = lines[0];
   assert.strictEqual(l, r.line);
-  assert(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z policy tick \| total=\d+ms \| lock=\d+ collect1=\d+ measure=\d+ collect2=\d+ decide=\d+ write=\d+ probe=- \| gather=ok \| measured=1 \| timedOut=none \| main=shared \| fable=shared$/.test(l), l);
+  assert(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z policy tick \| total=\d+ms \| lock=\d+ shared=- collect1=\d+ measure=\d+ collect2=\d+ decide=\d+ write=\d+ probe=- \| sharedLogin=- \| gather=ok \| measured=1 \| timedOut=none \| main=shared \| fable=shared$/.test(l), l);
   const dry = await tickMod.tick({ now: NOW, dryRun: true, deps });
   assert(/\(dry run\)/.test(dry.line));
   assert.strictEqual(fs.readFileSync(tickMod.policyLogFile(), 'utf8').trim().split('\n').length, 1, 'a dry run writes no line');
@@ -1122,10 +1122,18 @@ test('the active vault entry is never parked', async () => {
   pic.accounts[0].logins[0].state = 'unknown'; // the shared read failed and nothing is cached
   pic.accounts[0].key = 'login:shared';
   pic.accounts[0].email = null;
-  const ins = await tickMod.inputs({ now: NOW, deps: { data: pic, config: LIVE_CONFIG, home: fakeHome, vaultSnapshot: LIVE_VAULT } });
+  // Nothing read from the credential is known: the shared home's account stays unknown (never vault.activeId),
+  // and the active slot, which cannot be told apart from it, is not parked.
+  const ins0 = await tickMod.inputs({ now: NOW, deps: { data: pic, config: LIVE_CONFIG, home: fakeHome, vaultSnapshot: LIVE_VAULT, sharedLoginState: null } });
+  assert(!ins0.parked.some((p) => p.vaultId === 'office'), JSON.stringify(ins0.parked));
+  const sh0 = ins0.homes.find((h) => h.home === 'shared');
+  assert.deepStrictEqual([sh0.accountKey, sh0.email], [null, null], 'no identity from a label');
+  // shared-login.json read the credential before: that identity is the shared home's.
+  const slState = { current: { accountUuid: UU.office, email: 'office@example.com', slot: 'office', at: NOW - H } };
+  const ins = await tickMod.inputs({ now: NOW, deps: { data: pic, config: LIVE_CONFIG, home: fakeHome, vaultSnapshot: LIVE_VAULT, sharedLoginState: slState } });
   assert(!ins.parked.some((p) => p.vaultId === 'office'), JSON.stringify(ins.parked));
   const sh = ins.homes.find((h) => h.home === 'shared');
-  assert.deepStrictEqual([sh.accountKey, sh.email, sh.factsSource], [UU.office, 'office@example.com', 'vault'], "identity from the active vault entry");
+  assert.deepStrictEqual([sh.accountKey, sh.email, sh.factsSource], [UU.office, 'office@example.com', 'shared-login'], 'identity from the credential, cached in shared-login.json');
   assert.deepStrictEqual(ins.parked.map((p) => p.vaultId), ['charediblog', 'gmail-max']);
   // even when another vault entry has the same account as the active one, the active one is not parked
   const v2 = { activeId: 'office', accounts: LIVE_VAULT.accounts.concat([{ id: 'office-old', identity: { accountUuid: UU.office } }]) };
@@ -1377,6 +1385,119 @@ test('a login end from the COFOUNDER feed (login_expires_at) reaches loginExpire
   const r = policy.decide({ now: NOW, homes: ins.homes });
   assert.strictEqual(cand(r, 'quds1').main.reasonText, 'הכניסה פגה בעוד 5 שעות');
   assert.strictEqual(r.main.home, 'quds2');
+});
+
+// --- accounts, not homes, are the candidates; the shared home is the account its credential holds ---
+
+test('two homes holding one account are one candidate: the previous main home is kept, next.then is another account', () => {
+  const homes = [
+    home('shared', { accountKey: UU.gmail, email: 'gmail@example.com', loginExpiresAt: NOW + 10 * D, weekly: rd(5, T(21, 21)), fableWindow: rd(5, T(21, 21)) }),
+    home('gmail-max', { accountKey: UU.gmail, email: 'gmail@example.com', loginExpiresAt: NOW + 20 * D, weekly: rd(5, T(21, 21)), fableWindow: rd(5, T(21, 21)) }),
+    home('quds1', { accountKey: UU.quds1, email: 'quds1@example.com', weekly: rd(10, T(24, 23)), fableWindow: rd(3, T(24, 23)) }),
+  ];
+  const r0 = policy.decide({ now: NOW, homes });
+  assert.strictEqual(r0.candidates.length, 2, 'one candidate per account: ' + r0.candidates.map((c) => c.home).join(','));
+  assert.strictEqual(r0.main.home, 'gmail-max', 'no previous main: the home whose login ends latest');
+  assert.deepStrictEqual(cand(r0, 'gmail-max').sameAccount, ['shared']);
+  const prev = { v: 1, decidedAt: NOW - H, main: { home: 'shared', accountKey: UU.gmail, email: 'gmail@example.com', since: NOW - H }, fable: null };
+  const r = policy.decide({ now: NOW, homes, prev });
+  assert.strictEqual(r.main.home, 'shared', 'the previous main home is kept');
+  assert.deepStrictEqual(cand(r, 'shared').sameAccount, ['gmail-max']);
+  assert(!cand(r, 'gmail-max'), 'the other home of that account is not a candidate of its own');
+  assert(r.next && r.next.then, 'a next account');
+  assert.strictEqual(r.next.then.home, 'quds1');
+  assert.notStrictEqual(r.next.then.email, r.main.email, 'next.then is never the account of main');
+  // the latest-login rule yields to a home whose login is gone
+  const dead = homes.map((h) => (h.home === 'gmail-max' ? Object.assign({}, h, { loginState: 'invalid' }) : h));
+  assert.strictEqual(policy.decide({ now: NOW, homes: dead }).main.home, 'shared', 'a home with a dead login does not represent the account');
+  // no previous main and no login end: the shared home
+  const noEnds = homes.map((h) => Object.assign({}, h, { loginExpiresAt: null }));
+  assert.strictEqual(policy.decide({ now: NOW, homes: noEnds }).main.home, 'shared');
+});
+
+test("the shared home's account in the route and in the log line is its credential's, never vault.activeId's", async () => {
+  cleanState();
+  const at = NOW - 3 * MIN;
+  const data = {
+    cofounder: { available: true, error: null },
+    accounts: [
+      // the shared read failed this tick: its account is the one shared-login.json read from the credential
+      acct({ key: 'login:shared', email: null, logins: [{ id: 'shared', kind: 'shared', state: 'unknown' }] }),
+      acct({ key: UU.gmail, email: 'gmail@example.com', logins: [{ id: 'env:gmail-max', kind: 'env' }], readings: [W('weekly_all', 5, T(21, 21), at, 'cofounder:gmail-max'), W('weekly_scoped:fable', 5, T(21, 21), at, 'cofounder:gmail-max')] }),
+      acct({ key: UU.office, email: 'office@example.com', logins: [{ id: 'vault:office', kind: 'vault' }], readings: [W('weekly_all', 1, T(20, 12), at, 'vault:office'), W('weekly_scoped:fable', 1, T(20, 12), at, 'vault:office')] }),
+      acct({ key: UU.quds1, email: 'quds1@example.com', logins: [{ id: 'env:quds1', kind: 'env' }], readings: [W('weekly_all', 10, T(24, 23), at, 'cofounder:quds1'), W('weekly_scoped:fable', 3, T(24, 23), at, 'cofounder:quds1')] }),
+    ],
+  };
+  // vault.activeId still names office, whose stored identity is office's
+  const vaultSnapshot = { activeId: 'office', accounts: [{ id: 'office', identity: { accountUuid: UU.office, emailAddress: 'office@example.com' } }] };
+  const sharedLoginState = { current: { accountUuid: UU.gmail, email: 'gmail@example.com', slot: 'gmail-max', at: NOW - 10 * MIN } };
+  const ins = await tickMod.inputs({ now: NOW, deps: { data, config: {}, home: fakeHome, vaultSnapshot, sharedLoginState } });
+  const sh = ins.homes.find((h) => h.home === 'shared');
+  assert.deepStrictEqual([sh.accountKey, sh.email], [UU.gmail, 'gmail@example.com']);
+  const prev = { v: 1, tickAt: NOW - 5 * MIN, decidedAt: NOW - H, main: { home: 'quds1', accountKey: UU.quds1, email: 'quds1@example.com', since: NOW - H }, fable: null };
+  const r = Object.assign(policy.decide({ now: NOW, homes: ins.homes, parked: ins.parked, prev }), { tickAt: NOW });
+  assert.strictEqual(r.main.home, 'shared');
+  assert.strictEqual(r.main.email, 'gmail@example.com', 'the route names the real account');
+  assert.strictEqual(r.main.accountKey, UU.gmail);
+  assert.deepStrictEqual(cand(r, 'shared').sameAccount, ['gmail-max']);
+  const line = policy.logLine(prev, r);
+  assert(/shared\(gmail@example\.com\)/.test(line) && !/office@example\.com/.test(line.split(' ; ')[0].split(' | ')[0]), line);
+  assert(!r.parked.some((p) => p.vaultId === 'office' && p.accountKey === UU.gmail));
+  assert.strictEqual(r.next.then.home, 'quds1', 'next.then is another account');
+});
+
+test('a vault-only account with no living login is parked with a reason the panel shows', async () => {
+  const data = livePicture(NOW);
+  const v = { activeId: 'office', accounts: LIVE_VAULT.accounts.map((a) => Object.assign({}, a, a.id === 'gmail-max' ? { credentials: JSON.stringify({ claudeAiOauth: { accessToken: 'a', refreshToken: 'r', expiresAt: NOW + H } }) } : { invalidSince: NOW - D })) };
+  const ins = await tickMod.inputs({ now: NOW, deps: { data, config: LIVE_CONFIG, home: fakeHome, vaultSnapshot: v, sharedLoginState: null } });
+  const ch = ins.parked.find((p) => p.vaultId === 'charediblog');
+  assert.deepStrictEqual([ch.reason, ch.reasonText], ['no_live_login', 'אין כניסה חיה; נדרש login']);
+  assert.strictEqual(ch.renewCommand, 'claude-switch login charediblog', 'the renewal command, as its own field');
+  assert(!/claude-switch login/.test(ch.why), 'not inside the sentence');
+  // once `claude-switch login charediblog` gave the account a home that holds it, it is a candidate, not parked
+  const data2 = livePicture(NOW);
+  data2.accounts.find((a) => a.key === UU.chared).logins.push({ id: 'env:charediblog', kind: 'env', source: 'native', state: 'ok', label: 'charediblog', loginExpiresAt: null, accessExpiresAt: null });
+  data2.accounts.find((a) => a.key === UU.chared).homeLogins = [{ id: 'env:charediblog', source: 'native', feedName: 'charediblog', dir: path.join(fakeHome, '.claude-envs', 'charediblog'), hasRefresh: true }];
+  const v2 = { activeId: 'office', accounts: v.accounts.map((a) => (a.id === 'charediblog' ? Object.assign({}, a, { livesInHome: { home: 'charediblog', at: NOW } }) : a)) };
+  const ins2 = await tickMod.inputs({ now: NOW, deps: { data: data2, config: LIVE_CONFIG, home: fakeHome, vaultSnapshot: v2, sharedLoginState: null, facts: { v: 1, homes: {} } } });
+  assert(!ins2.parked.some((p) => p.vaultId === 'charediblog'), 'no longer parked');
+  const r2 = policy.decide({ now: NOW, homes: ins2.homes, parked: ins2.parked });
+  assert(cand(r2, 'charediblog') && cand(r2, 'charediblog').accountKey === UU.chared, 'a candidate through its home');
+  const gm = ins.parked.find((p) => p.vaultId === 'gmail-max');
+  assert.deepStrictEqual([gm.reason, gm.reasonText], ['no_home', null]);
+  assert(/home add gmail-max/.test(gm.why));
+  assert.strictEqual(gm.renewCommand, null);
+});
+
+test('the tick reconciles the shared login first, bounded; its outcome is in the line and in policy-health.json; a failure never blocks the tick', async () => {
+  cleanState();
+  const order = [];
+  const data = livePicture(NOW);
+  const fake = { reconcile: async () => (order.push('shared'), { action: 'followed-outside-login' }) };
+  const { deps } = tickDeps(() => (order.push('collect'), data), { sharedLogin: fake });
+  delete deps.policyLog;
+  const r = await tickMod.tick({ now: NOW, deps });
+  assert.deepStrictEqual(order.slice(0, 2), ['shared', 'collect'], 'before gathering');
+  assert(typeof r.stages.shared === 'number');
+  assert(/ shared=\d+ /.test(r.line) && /\| sharedLogin=followed-outside-login \|/.test(r.line), r.line);
+  assert.strictEqual(JSON.parse(fs.readFileSync(tickMod.healthFile(), 'utf8')).sharedLogin.action, 'followed-outside-login');
+  // a throwing or hanging reconcile: the tick still decides and writes the route
+  cleanState();
+  const bad = tickDeps(data, { sharedLogin: { reconcile: async () => { throw new Error('boom'); } } });
+  const r2 = await tickMod.tick({ now: NOW, deps: bad.deps });
+  assert(r2.wrote && r2.route.main, 'route written');
+  assert(/sharedLogin=failed/.test(r2.line));
+  cleanState();
+  const hang = tickDeps(data, { sharedLogin: { reconcile: () => new Promise(() => {}) }, config: Object.assign({}, LIVE_CONFIG, { policy: { tickDeadlineMs: 300 } }) });
+  const r3 = await tickMod.tick({ now: NOW, deps: hang.deps });
+  assert(r3.wrote, 'route written after the stage deadline');
+  assert(r3.timedOut.includes('shared') && /sharedLogin=timed-out/.test(r3.line), r3.line);
+  // a dry run never reconciles (it writes nothing)
+  let called = 0;
+  const dry = tickDeps(data, { sharedLogin: { reconcile: async () => (called++, { action: 'none' }) } });
+  await tickMod.tick({ now: NOW, dryRun: true, deps: dry.deps });
+  assert.strictEqual(called, 0);
+  cleanState();
 });
 
 // --- run -------------------------------------------------------------------------------------------------

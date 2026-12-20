@@ -316,7 +316,9 @@ claude-switch check                # verify every stored login; refresh dormant 
 claude-switch sessions             # what is mid-turn right now (herdr panes, headless -p, transcripts)
 claude-switch rc-reconnect         # re-run /remote-control in idle panes that lost it
 claude-switch watch --once --dry-run   # one evaluated watcher tick, keychain untouched
-claude-switch capture              # re-save the live token into the active account
+claude-switch capture              # re-save the live token into the slot of the account it belongs to
+claude-switch login office         # log in again (or first) in the home ~/.claude-envs/office; stops no running session
+claude-switch login new --email a@b.c   # a new home, prepared like `home add`, then `claude auth login` in it
 claude-switch remove personal
 claude-switch statusline-status    # is the relay installed right now?
 claude-switch help

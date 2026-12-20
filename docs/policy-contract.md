@@ -31,7 +31,11 @@ Route = {
   fable: Choice | null,
   next: { at: number, reason: "main_resets", then: { home: string, email: string|null } | null } | null,
   candidates: Candidate[],        // every home, eligible or not
-  parked: [{ vaultId: string, email: string|null, accountKey: string|null, why: string }],  // vault accounts with no home
+  parked: [{ vaultId: string, email: string|null, accountKey: string|null,
+             reason: "no_live_login" | "no_home",
+             reasonText: string|null,     // Hebrew; "אין כניסה חיה; נדרש login" for no_live_login
+             renewCommand: string|null,   // no_live_login: "claude-switch login <vault id>", shown as one LTR element
+             why: string }],              // vault accounts no home holds (nor the home named by the slot's livesInHome)
   alert: { since: number, text: string, notifiedAt: number|null } | null,
   stayed: boolean                 // true when no candidate existed and the previous choice was kept
 }
@@ -43,8 +47,9 @@ Choice = {
   since: number
 }
 Reading = { percent: number, resetsAt: number|null, at: number }
-Candidate = {
+Candidate = {                     // one per ACCOUNT (homes without an accountKey stand alone)
   home: string, dir: string|null, accountKey: string|null, email: string|null,
+  sameAccount: string[],          // the other homes holding this account (never candidates themselves)
   roles: { main: boolean, fable: boolean },
   loginState: "ok"|"expired"|"no_login"|"invalid"|"unknown", loginExpiresAt: number|null,
   weekly: Reading|null, fableWindow: Reading|null, fiveHour: Reading|null,
@@ -68,6 +73,21 @@ logLine(prev, route)    // -> string|null  one English line when main or fable c
 Rules: SPEC 12.3, to the letter. `decide` never reads a clock, a file or the
 network.
 
+Candidates are accounts. Homes with the same `accountKey` are one candidate;
+the home used for it: among the homes whose login passes (and that may be
+main, when any may), the one that is `main` in `prev`, else the one whose
+login ends latest, else `shared`, else the first by name. The others are in
+`sameAccount`. `next.then` is never the account of `main`. A vault slot no
+home holds is `parked` (`no_live_login` when it is marked dead, has no refresh
+token, or its refresh token is past its stored end; else `no_home`).
+
+Identity: a home's `accountKey` and `email` are what its own credential says
+(the blob's accountUuid; the email from the profile answer recorded at
+measurement, else that dir's identity file when it names the same uuid, else
+`shared-login.json`). Never `vault.activeId`, a vault slot's name or a marker
+file. When the shared read fails, the shared home keeps the identity
+`shared-login.json` last read from its credential (`factsSource: "shared-login"`).
+
 ## 4. The tick, the inputs and the CLI (owner: policy agent)
 
 ```js
@@ -86,11 +106,54 @@ node path from `util.stableNodePath()`), `claude-switch route [--need fable] [--
 Config keys (user config.json): `homes: { "<name>": { "main": false, "fable": true } }`,
 `policy: { floorPct, freshMs, loginMarginMs, probeMinIntervalMs (6 h), alertCommand: [argv...] }`.
 
+### The shared-login stage and `shared-login.json`
+
+Before gathering, a real tick (not `--dry-run`) runs
+`require('./shared-login').reconcile({now})` under its own stage limit (12 s,
+inside the tick deadline). Its failure or timeout never blocks the tick. The
+tick line carries `shared=<ms>` among the stages and `sharedLogin=<action>`;
+`policy-health.json` gets `sharedLogin: {at, action, error}`.
+
+```js
+// src/shared-login.js
+reconcile({ now, deps })    // -> {action, slot?, from?, to?, loginEndBefore?, loginEndAfter?, error?}; never throws
+//   action: unknown | no-login | shared-dead | none | older-generation | busy
+//         | adopted-rotation | renewed | followed-outside-login | added-outside-login
+identify(blob, { now, v, state, deps })   // whose blob: profile server (cached per refresh-token fingerprint),
+                                          // else the identity file only when it names the active slot's account
+place(v, blob, id, { now })               // the vault step, on a vault object (pure)
+```
+Writes only the vault (under `vault-refresh.lock`, after the same "no other
+vault writer" check as the panel's refresh, re-loaded inside the lock) and
+`shared-login.json`; never the Keychain or `~/.claude.json`. A blob of another
+account goes into that account's slot (by accountUuid; by email only for slots
+without one; a new slot named from the email when none), which becomes
+active; the previously active slot is left byte-identical. renewed,
+followed-outside-login and added-outside-login write one `shared-login:` line
+to switch.log. `swap.captureActive`, `captureActiveWithIdentity`,
+`applyAccount` and `addFromLive` (now async) use `identify`/`place` the same
+way: the outgoing blob goes to its own account's slot, and `applyAccount` and
+`capture` throw before writing anything when the owner cannot be told.
+
+```ts
+SharedLogin = {                       // <state dir>/shared-login.json, 0600, never a token
+  v: 1,
+  generations: { [fp: string]: { accountUuid, email, org, at } },   // fp = sha256(refreshToken).hex[0:16], newest 32
+  current: { fp, accountUuid, email, slot, source: "profile"|"identity-file", at } | null,
+  lastResult: { at, action, error: string|null, nextTryAt: number|null } | null,   // nextTryAt for unknown/busy
+  lastProfileCallAt: number|null,     // the panel's cheap path asks at most once per 60 s
+  lastEvent: { at, action: "renewed"|"followed-outside-login"|"added-outside-login",
+               from: { slot, email, accountUuid } | null, to: { slot, email, accountUuid },
+               loginEndBefore: number|null, loginEndAfter: number|null } | null
+}
+```
+
 ## 5. Homes and the launcher (owner: homes agent)
 
 ```js
 // src/homes.js
-list({ deps })                       // -> [{ name, dir, service, exists, linked: boolean, hasItem: boolean|null }]
+list({ deps })                       // -> [{ name, dir, service, exists, linked: boolean, hasItem: boolean|null,
+                                     //       accountUuid, email, identityFileStale }]   account from the credential
 dirOf(name)                          // -> absolute dir or null for "shared"
 sync(name, { deps })                 // make the dir share the shared setup; idempotent; -> string[] report
 add(vaultId, { name = vaultId, deps })      // vault account -> home (SPEC 12.2); -> { ok, home, error }
@@ -100,6 +163,26 @@ needOf(argv, { deps })               // "fable" | "any"
 plan(argv, { now, deps })            // -> { bin, args, env, home, why }   pure given deps; adds --allow-account-switch when resuming
 main(argv)                           // execs the real claude binary; never returns on success
 ```
+```js
+login(name, { email, force, deps })  // -> {ok, line (Hebrew), error, home, email, accountUuid, loginEndsAt, matches}
+```
+`claude-switch login <name> [--email <address>] [--force]`: the supported way to
+renew or create a login without stopping anything. A missing
+`~/.claude-envs/<name>` is prepared as `home add` prepares one (mode 700, the
+`sync` links, the marker with `createdBy: "claude-switch login"`), with no
+Keychain item. The email defaults to the home's current identity, else the
+identity of the vault slot with that id; else `--email` is required. Then
+`claude auth login --claudeai --email <address>` runs with
+`CLAUDE_CONFIG_DIR=<dir>` (unset for `shared`), stdio inherited; afterwards the
+home's account is read from its own credential and one Hebrew line says the
+account and "בתוקף עד <date>", or which account the home holds instead.
+claude-switch never writes the login itself. A dead vault slot of that account
+keeps its stored credential and gets `livesInHome: {home, at}`; once the home
+holds the account it is that home's candidate and not parked. `shared` without
+`--force` only as a renewal of the account it already holds; otherwise refused
+with the number of live sessions it would stop. Refused while another
+claude-switch vault/home writer runs (`login` is itself a writer subcommand).
+
 CLI: `claude-switch home list|add <vault id> [--name n]|sync [name]|remove <name>`,
 `claude-switch exec [--need fable|any] -- <claude args>`.
 The shell wrapper (`src/shell.js`) calls `claude-switch exec -- "$@"`.
@@ -107,8 +190,12 @@ The shell wrapper (`src/shell.js`) calls `claude-switch exec -- "$@"`.
 ## 6. The panel (owner: panel agent)
 
 `GET /api/state` gains a section `policy`: `{ route: Route|null, fresh, ageMs,
-service: { installed: boolean, lastTickAt: number|null }, mode: "route" }`,
+service: { installed: boolean, lastTickAt: number|null }, mode: "route",
+sharedLogin: { current, lastResult, lastEvent } | null }`,
 refreshed every 30 s from `policy-tick.readRoute` (a file read, no network).
+Each accounts refresh is preceded by `shared-login.reconcile` on its cheap
+path (no network unless the refresh-token fingerprint is new, at most one
+profile call per 60 s; 8 s limit; a failure never blocks the collect).
 
 ## 7. COFOUNDER (owner: cofounder agent)
 

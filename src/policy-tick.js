@@ -67,6 +67,18 @@ function accountsMod(deps) {
   return (deps && deps.accounts) || require('./ui/accounts');
 }
 
+/**
+ * The shared-login module for this tick: deps.sharedLogin when injected; the
+ * real one only for a real tick, called with no deps at all (the CLI and
+ * launchd). Any injected dependency means a test world, which must never read
+ * the machine's Keychain: then the stage is skipped unless injected.
+ */
+function sharedLoginMod(deps) {
+  if (deps && deps.sharedLogin !== undefined) return deps.sharedLogin;
+  if (deps && Object.keys(deps).length) return null;
+  return require('./shared-login');
+}
+
 function isUuid(s) {
   return typeof s === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(s);
 }
@@ -105,6 +117,12 @@ const BACKOFF_MS = [30 * 1000, 60 * 1000, 2 * MIN, 5 * MIN];
 function readFacts() {
   const j = readJson(factsFile());
   return j && typeof j === 'object' && j.homes && typeof j.homes === 'object' ? j : { v: 1, homes: {} };
+}
+
+/** <state dir>/shared-login.json (src/shared-login.js), or null. File read only. */
+function readSharedLogin() {
+  const j = readJson(path.join(cfg.switchHome, 'shared-login.json'));
+  return j && typeof j === 'object' ? j : null;
 }
 
 function readHealth() {
@@ -149,7 +167,7 @@ const homeName = (l) => (l.kind === 'shared' ? 'shared' : l.id.replace(/^env:/, 
  * succeeded, the read errors of the others, and the measured readings per
  * account. ok false when it returned no home logins at all.
  */
-function gather(data, { now, homeDir, vault }) {
+function gather(data, { now, homeDir, vault, sharedLogin = null }) {
   const facts = {};
   const failed = {};
   const readings = new Map();
@@ -182,13 +200,10 @@ function gather(data, { now, homeDir, vault }) {
       });
     }
   }
-  // The active vault entry IS the shared home: when the shared read failed,
-  // its identity comes from that entry.
-  if (failed.shared && vault.activeId) {
-    const va = vault.accounts.find((x) => x && x.id === vault.activeId);
-    const id = (va && va.identity) || {};
-    if (isUuid(id.accountUuid)) failed.shared.identity = { accountKey: id.accountUuid, email: id.emailAddress || null, source: 'vault' };
-  }
+  // When the shared read failed, its account is the one shared-login.json last
+  // read from the credential itself (never vault.activeId: a label is no identity).
+  const cur = sharedLogin && sharedLogin.current;
+  if (failed.shared && cur && isUuid(cur.accountUuid)) failed.shared.identity = { accountKey: cur.accountUuid, email: cur.email || null, source: 'shared-login' };
   return { ok: !!data && !data.fatal && homeLogins > 0, facts, failed, readings, measures, error: !data ? 'no data' : homeLogins ? null : data.error || 'no home logins returned' };
 }
 
@@ -222,7 +237,7 @@ function mergeFacts(prev, g, { now, fsx = fs, hasFresh = () => false }) {
     if (!homes[n]) {
       homes[n] = { loginId: f.loginId, dir: f.dir, configDir: f.configDir, feedKnown: f.feedKnown, hasRefresh: f.hasRefresh, accountKey: null, email: null, loginState: 'unknown', loginExpiresAt: null, accessExpiresAt: null, readAt: null, source: null };
     }
-    // The active vault entry IS the shared home: its identity, when the read failed and it differs.
+    // The shared home's last identity read from its credential, when the read failed and it differs.
     if (f.identity && homes[n].accountKey !== f.identity.accountKey) Object.assign(homes[n], f.identity);
   }
   // a home whose dir is gone is no home any more
@@ -248,6 +263,22 @@ function mergePerHome(prev, g, { now }) {
     out[n] = { lastReadOkAt: o.lastReadOkAt || null, lastReadError: { at: now, what: f.what }, retryAt: now + BACKOFF_MS[Math.min(failures, BACKOFF_MS.length) - 1], failures };
   }
   return out;
+}
+
+/**
+ * A vault slot with no living login: marked dead, no refresh token, or a
+ * refresh token past its stored end. (Pure; never asks the server.)
+ */
+function vaultSlotDead(va, now) {
+  if (va.invalidSince) return true;
+  let o = null;
+  try {
+    o = JSON.parse(va.credentials || '')[cfg.OAUTH_KEY] || null;
+  } catch (_) {
+    o = null;
+  }
+  if (!o || typeof o.refreshToken !== 'string' || !o.refreshToken) return true;
+  return typeof o.refreshTokenExpiresAt === 'number' && o.refreshTokenExpiresAt <= now;
 }
 
 /** Build decide()'s homes and the parked list from facts, store and vault (pure). */
@@ -303,21 +334,35 @@ function buildHomes({ facts, store, extra, measures, now, conf, homesCfg, perHom
     });
   }
   const homeKeys = new Set(homes.map((h) => h.accountKey).filter(Boolean));
+  const sharedHome = homes.find((h) => h.home === 'shared');
   const parked = [];
   for (const va of vault.accounts) {
-    if (!va || !va.id || va.id === vault.activeId) continue; // the active entry is the shared home
+    if (!va || !va.id) continue;
     const id = va.identity || {};
     const key = isUuid(id.accountUuid) ? id.accountUuid : null;
+    // An account some home holds is that home's candidate, whatever its vault slot is called.
     if (key && homeKeys.has(key)) continue;
+    // `claude-switch login` recorded that the account lives in a home now; once that home holds it, it is that home's candidate.
+    if (va.livesInHome && homes.some((h) => h.home === va.livesInHome.home && (!key || h.accountKey === key))) continue;
+    // The active slot while the shared home's account is not known: it cannot be told apart from the shared home.
+    if (va.id === vault.activeId && (!sharedHome || !sharedHome.accountKey)) continue;
+    const dead = vaultSlotDead(va, now);
     const bits = [];
-    const dead = !!va.invalidSince;
-    if (dead) bits.push('כניסה מתה');
     bits.push('אין לו בית (נמצא רק בכספת), לכן לא נבחר');
     const ws = key ? readingsOf(key).filter((r) => r.kind === 'weekly_all').map((r) => policy.usable(r, now, conf.freshMs)).filter(Boolean) : [];
     const w = ws.sort((x, y) => y.at - x.at)[0];
     if (w) bits.push(`שבועי ${Math.round(w.percent * 10) / 10}%${w.resetsAt != null ? ` מתאפס ${heDate(w.resetsAt)}` : ''}`);
     if (!dead) bits.push(`\`claude-switch home add ${va.id}\` נותן לו בית`);
-    parked.push({ vaultId: va.id, email: id.emailAddress || null, accountKey: key, why: bits.join('; ') });
+    parked.push({
+      vaultId: va.id,
+      email: id.emailAddress || null,
+      accountKey: key,
+      reason: dead ? 'no_live_login' : 'no_home',
+      reasonText: dead ? 'אין כניסה חיה; נדרש login' : null,
+      // its own field, shown as one left-to-right command (a login in a home of its own stops no session)
+      renewCommand: dead ? `claude-switch login ${va.id}` : null,
+      why: bits.join('; '),
+    });
   }
   parked.sort((x, y) => (x.vaultId < y.vaultId ? -1 : 1));
   return { homes, parked };
@@ -348,6 +393,7 @@ function assemble(data, { now, deps = {}, errors = [] }) {
   const homesCfg = userConfig(deps).homes || {};
   const homeDir = (deps.accountsDeps && deps.accountsDeps.home) || deps.home || os.homedir();
   const vault = deps.vaultSnapshot || readVault(deps.accountsDeps || deps);
+  const sharedLogin = deps.sharedLoginState !== undefined ? deps.sharedLoginState : readSharedLogin();
   const prevFacts = deps.facts || readFacts();
   const health = deps.health || readHealth();
   let facts = prevFacts;
@@ -357,7 +403,7 @@ function assemble(data, { now, deps = {}, errors = [] }) {
   let ok = true;
   const store = deps.store || readStore();
   if (data !== null && data !== undefined) {
-    const g = gather(data, { now, homeDir, vault });
+    const g = gather(data, { now, homeDir, vault, sharedLogin });
     if (g.ok) {
       const hasFresh = (key) =>
         !!key &&
@@ -630,7 +676,7 @@ async function runProbe(h, { now, deps }) {
 // --- bounded stages and the per-tick line --------------------------------------------------
 
 // probe: 155 s, so the probe's own 120 s / 150 s group kills fire first.
-const STAGE_MS = { collect: 20 * 1000, measure: 30 * 1000, measureEach: 15 * 1000, alert: 22 * 1000, probe: 155 * 1000 };
+const STAGE_MS = { shared: 12 * 1000, collect: 20 * 1000, measure: 30 * 1000, measureEach: 15 * 1000, alert: 22 * 1000, probe: 155 * 1000 };
 const TICK_DEADLINE_MS = 90 * 1000;
 const POLICY_LOG_MAX = 2 * 1024 * 1024;
 const POLICY_LOG_KEEP = 500 * 1024;
@@ -711,12 +757,13 @@ function policyLog(line, { file = policyLogFile(), max = POLICY_LOG_MAX, keep = 
 
 /** The per-tick line: ISO time, total, per-stage ms, measured, timeouts, main/fable. */
 function tickLine(t) {
-  const st = ['lock', 'collect1', 'measure', 'collect2', 'decide', 'write', 'probe'].map((k) => `${k}=${t.stages[k] == null ? '-' : t.stages[k]}`).join(' ');
+  const st = ['lock', 'shared', 'collect1', 'measure', 'collect2', 'decide', 'write', 'probe'].map((k) => `${k}=${t.stages[k] == null ? '-' : t.stages[k]}`).join(' ');
   const r = t.route;
   return [
     `${new Date(t.startedAt).toISOString()} policy tick${t.dryRun ? ' (dry run)' : ''}`,
     `total=${t.totalMs}ms`,
     st,
+    `sharedLogin=${t.sharedLogin ? t.sharedLogin.action : '-'}`,
     `gather=${t.gathered == null ? '-' : t.gathered ? 'ok' : 'failed'}`,
     `measured=${t.measured}`,
     `timedOut=${t.timedOut.length ? t.timedOut.join(',') : 'none'}`,
@@ -785,7 +832,7 @@ async function tick({ now = null, dryRun = false, measure = false, deps = {} } =
   const conf = policyConfig(deps);
   const deadline = startedAt + conf.tickDeadlineMs;
   const left = (ms) => Math.max(0, Math.min(ms, deadline - Date.now()));
-  const out = { ok: true, dryRun: !!dryRun, measuring: !dryRun || !!measure, skipped: null, gathered: null, measured: 0, probe: null, wrote: false, logLine: null, alerted: null, route: null, stages: {}, timedOut: [], errors: [], totalMs: 0, startedAt };
+  const out = { ok: true, dryRun: !!dryRun, measuring: !dryRun || !!measure, skipped: null, sharedLogin: null, gathered: null, measured: 0, probe: null, wrote: false, logLine: null, alerted: null, route: null, stages: {}, timedOut: [], errors: [], totalMs: 0, startedAt };
   const finishLine = () => {
     out.totalMs = Date.now() - startedAt;
     out.line = tickLine(out);
@@ -828,6 +875,16 @@ async function tick({ now = null, dryRun = false, measure = false, deps = {} } =
     };
     const asm = (data) => assemble(data, { now: clock(), deps });
 
+    // 0. the shared login: whose it is, read from the credential, filed into
+    //    that account's vault slot. Bounded; its failure never blocks the tick.
+    const sl = sharedLoginMod(deps);
+    if (sl && !dryRun) {
+      const r = await stage(left(STAGE_MS.shared), () => sl.reconcile({ now: clock(), deps: deps.sharedLoginDeps || {} }));
+      out.stages.shared = r.ms;
+      out.sharedLogin = r.ok && r.value ? { action: r.value.action, error: r.value.error || null } : { action: r.timedOut ? 'timed-out' : 'failed', error: r.timedOut ? 'timed out' : r.error };
+      if (!r.ok) out.timedOut.push(r.timedOut ? 'shared' : `shared(${r.error})`);
+    }
+
     // 1. gather
     let data = await collect('collect1');
     let ins = asm(data);
@@ -838,6 +895,7 @@ async function tick({ now = null, dryRun = false, measure = false, deps = {} } =
       // Nothing was learned this tick: no decision, route.json untouched.
       const at = clock();
       health.lastAttemptAt = at;
+      if (out.sharedLogin) health.sharedLogin = Object.assign({ at }, out.sharedLogin);
       health.consecutiveFailures = (health.consecutiveFailures || 0) + 1;
       health.failingSince = health.failingSince || at;
       health.lastError = { at, stage: failStage || 'collect1', text: failText || ins.errors.join('; ') || 'gathering returned no home logins' };
@@ -908,6 +966,7 @@ async function tick({ now = null, dryRun = false, measure = false, deps = {} } =
     if (ins.facts.changed !== false) writeJson(factsFile(), stripChanged(ins.facts));
     const okAt = clock();
     Object.assign(health, { lastAttemptAt: okAt, lastOkAt: okAt, consecutiveFailures: 0, failingSince: null, lastError: health.lastError, nextTryAt: okAt + TICK_INTERVAL_MS, perHome: ins.perHome, alert: null });
+    if (out.sharedLogin) health.sharedLogin = Object.assign({ at: okAt }, out.sharedLogin);
     const retries = Object.values(ins.perHome || {}).map((p) => p.retryAt).filter((x) => typeof x === 'number' && x > okAt);
     if (retries.length) health.nextTryAt = Math.min(health.nextTryAt, ...retries);
     const newAlert = route.alert && !route.alert.notifiedAt && conf.alertCommand;
@@ -1144,6 +1203,8 @@ module.exports = {
   readStore,
   readFacts,
   readHealth,
+  readSharedLogin,
+  vaultSlotDead,
   factsFile,
   healthFile,
   spawnAlert,

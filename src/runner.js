@@ -373,7 +373,7 @@ async function run(forwardArgs, deps = {}) {
     // Perform the swap, then relaunch.
     try {
       const v3 = vault.load();
-      swap.applyAccount(v3, pendingSwapId);
+      await swap.applyAccount(v3, pendingSwapId);
       lastSwapAt = nowMs();
       swapInProgress = false;
       // Fresh epoch: clear every session's stale samples so the new account

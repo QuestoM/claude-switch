@@ -52,25 +52,12 @@ async function cmdAdd(label, opts) {
   if (existing && existing.credentials && !opts.force) {
     die(`Account "${label}" already exists. Use --force to overwrite.`);
   }
-  let blob;
+  let identity;
   try {
-    blob = creds.readActive();
+    ({ identity } = await swap.addFromLive(v, label));
   } catch (e) {
-    die(`Cannot read the live credentials: ${e.message}`);
+    die(e.message);
   }
-  creds.parseAndValidate(blob);
-  // Identity comes from the token itself (profile endpoint) so the label
-  // always matches the credentials, even if the identity file is stale.
-  const identity = (await creds.buildIdentity(blob)) || creds.readIdentity();
-  vault.upsertAccount(v, label, {
-    credentials: blob,
-    identity,
-    lastCapturedAt: nowMs(),
-    exhaustedUntil: null,
-  });
-  // If this is the account that's currently live, mark it active.
-  if (!v.activeId) v.activeId = label;
-  vault.save(v);
   process.stdout.write(
     `Added "${label}" (${creds.identityLabel(identity)})${v.activeId === label ? ' — now active' : ''}.\n`
   );
@@ -207,7 +194,7 @@ async function cmdUse(label, opts) {
     return;
   }
   try {
-    swap.applyAccount(v, label);
+    await swap.applyAccount(v, label);
   } catch (e) {
     die(`Switch failed: ${e.message}`);
   }
@@ -238,8 +225,13 @@ function cmdRemove(label) {
 
 async function cmdCapture() {
   const v = vault.load();
-  if (!vault.activeAccount(v)) die('No active account to capture into. Use `add` or `use` first.');
-  const ok = await swap.captureActiveWithIdentity(v);
+  let ok;
+  try {
+    // Into the slot of the account the live login belongs to, whatever activeId says.
+    ok = await swap.captureActiveWithIdentity(v, { strict: true });
+  } catch (e) {
+    die(`capture: ${e.message}`);
+  }
   process.stdout.write(ok ? `Re-captured live token into "${v.activeId}".\n` : 'Nothing captured.\n');
 }
 
@@ -432,7 +424,7 @@ function cmdHome(args) {
       process.stdout.write(
         `${h.name.padEnd(10)} ${h.path}\n` +
           `           Keychain ${h.service}: ${item(h)} · ${h.name === 'shared' ? 'הבית המשותף' : h.linked ? 'מקושר להגדרות המשותפות' : 'לא מקושר'}` +
-          ` · ${h.email || 'אין חשבון רשום'}${h.managed ? ' · נוצר על ידי claude-switch' : ''}` +
+          ` · ${h.email || (h.accountUuid ? `חשבון ${h.accountUuid}` : 'אין חשבון רשום')}${h.identityFileStale ? ' (לפי הכניסה עצמה; קובץ הזהות של התיקייה מציין חשבון אחר)' : ''}${h.managed ? ' · נוצר על ידי claude-switch' : ''}` +
           `${h.removePending ? ` · הסרה לא הושלמה: הכניסה גם בכספת וגם בבית; לסיום: claude-switch home remove ${h.name}` : ''}` +
           `${h.addIncomplete ? ' · הוספה לא הושלמה: ייתכן שהכניסה גם בכספת וגם בבית' : ''}\n`
       );
@@ -480,6 +472,8 @@ function help() {
       `  claude-switch home add <vault id> [--name n]   give a vault account a home of its own (moves its login out of the vault)\n` +
       `  claude-switch home sync [name]                 link a home to the shared setup (no name: every home made by add)\n` +
       `  claude-switch home remove <name>               move a home's login back into the vault\n` +
+      `  claude-switch login <name> [--email a] [--force]  log in again (or first) in home <name>; a new home is prepared;\n` +
+      `                                  stops no running session (shared: only a renewal of the same account without --force)\n` +
       `  claude-switch watch [--once] [--dry-run]  headless monitor (what the service runs); --once evaluates one tick; mode "route": exits, never swaps\n` +
       `  claude-switch check [--refresh <label>]   verify every stored login; refresh dormant tokens\n` +
       `  claude-switch sessions          what is mid-turn right now (herdr panes, headless -p, transcripts)\n` +
@@ -557,6 +551,15 @@ function main() {
       return runner.run(forwardArgs);
     case 'home':
       return cmdHome(argv.slice(1));
+    case 'login': {
+      const a = argv.slice(1);
+      const ei = a.indexOf('--email');
+      const name = a.find((x, i) => !x.startsWith('--') && !(ei >= 0 && i === ei + 1));
+      if (!name) return die('Usage: claude-switch login <name> [--email <address>] [--force]');
+      const r = require('../src/homes').login(name, { email: ei >= 0 ? a[ei + 1] : undefined, force: a.includes('--force') });
+      if (!r.ok) return die(`claude-switch login: ${r.error}`);
+      return process.stdout.write(r.line + '\n');
+    }
     case 'watch': {
       const service = require('../src/service');
       if (!opts.once) return service.watch();

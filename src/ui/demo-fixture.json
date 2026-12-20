@@ -18,7 +18,7 @@
        {
         "id": "shared",
         "kind": "shared",
-        "label": "charediblog",
+        "label": "shared",
         "activeShared": false,
         "state": "ok",
         "stateReason": null,
@@ -26,7 +26,14 @@
         "invalidSince": null,
         "loginExpiresAt": 1798333200000,
         "users": [],
-        "sessionCount": 3
+        "sessionCount": 3,
+        "foreignSessions": [
+         {
+          "accountUuid": "c9e4a7b2-5f13-4a8d-9e60-3b7d2c1f8e95",
+          "email": "account4@example.com",
+          "count": 2
+         }
+        ]
        },
        {
         "id": "vault:charediblog",
@@ -1912,6 +1919,37 @@
    "error": null,
    "refreshing": false,
    "data": {
+    "sharedLogin": {
+     "current": {
+      "accountUuid": "6f1c2a90-3b1e-4d6a-9a52-0c2f7d1e8b41",
+      "email": "account1@example.com",
+      "slot": "charediblog",
+      "source": "profile",
+      "at": 1797710100000
+     },
+     "lastResult": {
+      "at": 1797710100000,
+      "action": "none",
+      "error": null,
+      "nextTryAt": null
+     },
+     "lastEvent": {
+      "at": 1797699600000,
+      "action": "followed-outside-login",
+      "from": {
+       "slot": "office",
+       "email": "account4@example.com",
+       "accountUuid": "c9e4a7b2-5f13-4a8d-9e60-3b7d2c1f8e95"
+      },
+      "to": {
+       "slot": "charediblog",
+       "email": "account1@example.com",
+       "accountUuid": "6f1c2a90-3b1e-4d6a-9a52-0c2f7d1e8b41"
+      },
+      "loginEndBefore": 1797537600000,
+      "loginEndAfter": 1798333200000
+     }
+    },
     "route": {
      "v": 1,
      "tickAt": 1797710280000,

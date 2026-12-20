@@ -58,6 +58,7 @@ const TIMEOUTS = {
   action: 30 * 1000,
   preview: 30 * 1000,
   apply: 10 * 60 * 1000,
+  sharedLogin: 8000, // the cheap reconcile before the accounts collect: no network unless the login is new
 };
 
 const EVERY = { sessions: 5000, machine: 5000, accounts: 30000, policy: 30000 };
@@ -180,7 +181,7 @@ function shiftTimes(value, delta, key) {
     for (const k of Object.keys(value)) out[k] = shiftTimes(value[k], delta, k);
     return out;
   }
-  if (typeof value === 'number' && key && (key === 'at' || /At$/.test(key) || key === 'invalidSince' || key === 'since') && value > 1e12) {
+  if (typeof value === 'number' && key && (key === 'at' || /At$/.test(key) || /^loginEnd/.test(key) || key === 'invalidSince' || key === 'since') && value > 1e12) {
     return value + delta;
   }
   return value;
@@ -258,6 +259,35 @@ function createServer(opts = {}) {
     }
   }
 
+  /**
+   * src/shared-login.js, for the cheap reconcile before each accounts collect.
+   * With injected collectors (tests) only an injected `sharedLogin` runs: a
+   * test server never reads the machine's Keychain.
+   */
+  function sharedLoginMod() {
+    if (injected) return injected.sharedLogin || null;
+    try {
+      return require('../shared-login');
+    } catch (_) {
+      return null;
+    }
+  }
+  function reconcileShared() {
+    const sl = demo ? null : sharedLoginMod();
+    if (!sl || typeof sl.reconcile !== 'function') return Promise.resolve(null);
+    return withTimeout(Promise.resolve().then(() => sl.reconcile({ now: now(), deps: { cheap: true } })), TIMEOUTS.sharedLogin, 'shared-login').catch(() => null);
+  }
+  /** What shared-login.json says, without the per-generation cache: {current, lastResult, lastEvent} or null. */
+  function readSharedLogin() {
+    try {
+      const j = JSON.parse(fs.readFileSync(path.join(home, 'shared-login.json'), 'utf8'));
+      if (!j || typeof j !== 'object') return null;
+      return { current: j.current || null, lastResult: j.lastResult || null, lastEvent: j.lastEvent || null };
+    } catch (_) {
+      return null;
+    }
+  }
+
   /** The policy section: never throws; route null with the reason when the module or the file is missing. */
   async function collectPolicy() {
     let mode = 'swap';
@@ -319,6 +349,7 @@ function createServer(opts = {}) {
         if (e2.code !== 'ENOENT') errors.push('policy-health.json לא קריא');
       }
     }
+    out.sharedLogin = readSharedLogin();
     out.error = errors.length ? errors.join('; ') : null;
     return out;
   }
@@ -420,7 +451,10 @@ function createServer(opts = {}) {
     attemptedAt[s] = started;
     entry.refreshing = true;
     const ms = s === 'disk' && fresh ? TIMEOUTS.diskFresh : TIMEOUTS[s];
-    const p = withTimeout(Promise.resolve().then(() => runCollector(s, { fresh })), ms, s)
+    // accounts: the shared login is filed into its own account's slot first (cheap path, its own limit).
+    const pre = s === 'accounts' ? reconcileShared() : Promise.resolve(null);
+    const p = pre
+      .then(() => withTimeout(Promise.resolve().then(() => runCollector(s, { fresh })), ms, s))
       .then((data) => {
         if (!data || typeof data !== 'object') throw new Error('empty answer');
         entry.data = data;

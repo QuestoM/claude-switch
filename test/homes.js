@@ -829,6 +829,90 @@ async function main() {
     fs.unlinkSync(cfg.userConfigFile);
     ok('route mode: run delegates, the watcher never swaps or records, use needs --force with live shared sessions');
   }
+
+  // --- claude-switch login: an in-memory Keychain and an injected `claude auth login` ----------------------------
+  {
+    const memKc = new Map();
+    const memKeychain = {
+      exists: (sv) => memKc.has(sv),
+      read: (sv) => (memKc.has(sv) ? { found: true, blob: memKc.get(sv) } : { found: false }),
+      write: () => {
+        throw new Error('claude-switch login never writes a Keychain item');
+      },
+      remove: () => {
+        throw new Error('claude-switch login never removes a Keychain item');
+      },
+    };
+    const U = { off: 'u-login-office', gm: 'u-login-gmail', sh: 'u-login-shared' };
+    const spawned = [];
+    // what the real CLI does on a successful login: its own Keychain item and oauthAccount in the dir
+    const fakeLogin = (who) => (bin, args, opts) => {
+      spawned.push({ bin, args, dir: opts.env.CLAUDE_CONFIG_DIR || null });
+      const dir = opts.env.CLAUDE_CONFIG_DIR || SHARED;
+      const sv = opts.env.CLAUDE_CONFIG_DIR ? homes.defaultServiceOf(dir) : homes.defaultServiceOf(null);
+      memKc.set(sv, blobOf({ accessToken: `at-${rand()}`, refreshToken: `rt-${rand()}`, expiresAt: NOW + 8 * 3600e3, refreshTokenExpiresAt: NOW + 30 * 86400e3, accountUuid: who[0] }));
+      const f = opts.env.CLAUDE_CONFIG_DIR ? path.join(dir, '.claude.json') : path.join(H, '.claude.json');
+      const j = fs.existsSync(f) ? JSON.parse(fs.readFileSync(f, 'utf8')) : {};
+      j.oauthAccount = { emailAddress: who[1], accountUuid: who[0] };
+      fs.writeFileSync(f, JSON.stringify(j));
+      return { status: 0 };
+    };
+    const ld = (who, extra = {}) => deps(Object.assign({ keychain: memKeychain, spawn: fakeLogin(who), claudeBin: '/fake/claude', env: { HOME: H, PATH: '/x' } }, extra));
+    // a dead vault slot of office
+    const v0 = vault.load();
+    vault.upsertAccount(v0, 'office-dead', { credentials: blobOf({ accessToken: 'at-x', refreshToken: 'rt-x', expiresAt: NOW - 3600e3 }), identity: { emailAddress: 'office@login.x', accountUuid: U.off }, invalidSince: NOW - 86400e3, invalidReason: 'refresh rejected' });
+    vault.save(v0);
+    const deadBefore = vault.getAccount(vault.load(), 'office-dead').credentials;
+
+    // 1. a new home: prepared like `home add` (700, linked, marker), then `claude auth login` in its dir
+    const r1 = homes.login('office-dead', { deps: ld([U.off, 'office@login.x']) });
+    assert(r1.ok && r1.matches, JSON.stringify(r1));
+    const nd = dirOf('office-dead');
+    assert.strictEqual(fs.statSync(nd).mode & 0o777, 0o700, 'mode 700');
+    assert(fs.lstatSync(path.join(nd, 'settings.json')).isSymbolicLink(), 'linked to the shared setup');
+    assert.strictEqual(JSON.parse(fs.readFileSync(path.join(nd, homes.MARKER), 'utf8')).createdBy, 'claude-switch login', 'marker');
+    assert.deepStrictEqual(spawned[0].args, ['auth', 'login', '--claudeai', '--email', 'office@login.x'], 'the email defaults to the vault slot of that name');
+    assert.strictEqual(spawned[0].dir, nd, 'CLAUDE_CONFIG_DIR is the home');
+    assert(/office@login\.x/.test(r1.line) && /בתוקף עד/.test(r1.line), r1.line);
+    const dead = vault.getAccount(vault.load(), 'office-dead');
+    assert.strictEqual(dead.credentials, deadBefore, 'the dead slot keeps its stored credential');
+    assert.strictEqual(dead.livesInHome.home, 'office-dead', 'and records where the account lives now');
+
+    // 2. an existing home renewed: the email is the home's current identity; nothing re-created
+    const markerBefore = fs.readFileSync(path.join(nd, homes.MARKER), 'utf8');
+    const r2 = homes.login('office-dead', { deps: ld([U.off, 'office@login.x']) });
+    assert(r2.ok && r2.matches);
+    assert.strictEqual(spawned[1].args[4], 'office@login.x');
+    assert.strictEqual(fs.readFileSync(path.join(nd, homes.MARKER), 'utf8'), markerBefore, 'existing home untouched');
+
+    // 3. another account logged in than expected: said plainly
+    const r3 = homes.login('wrongacct', { email: 'office@login.x', deps: ld([U.gm, 'gmail@login.x']) });
+    assert(r3.ok && r3.matches === false);
+    assert(/מחזיק עכשיו את gmail@login\.x, לא את office@login\.x/.test(r3.line), r3.line);
+
+    // 4. no email known and none given: refused before anything
+    const n4 = spawned.length;
+    const r4 = homes.login('nobody', { deps: ld([U.gm, 'gmail@login.x']) });
+    assert(!r4.ok && /--email/.test(r4.error) && spawned.length === n4 && !fs.existsSync(dirOf('nobody')));
+
+    // 5. shared: another account is refused, saying how many live sessions it would stop; a renewal is allowed
+    memKc.set(homes.defaultServiceOf(null), blobOf({ accessToken: 'at-s', refreshToken: 'rt-s', expiresAt: NOW + 3600e3, accountUuid: U.sh }));
+    fs.writeFileSync(path.join(H, '.claude.json'), JSON.stringify(Object.assign(JSON.parse(fs.readFileSync(path.join(H, '.claude.json'), 'utf8')), { oauthAccount: { emailAddress: 'shared@login.x', accountUuid: U.sh } })));
+    const sess = path.join(SHARED, 'sessions', `${process.pid}.json`);
+    fs.writeFileSync(sess, JSON.stringify({ pid: process.pid, sessionId: 'live' }));
+    const r5 = homes.login('shared', { email: 'gmail@login.x', deps: ld([U.gm, 'gmail@login.x']) });
+    assert(!r5.ok && /1 סשנים חיים/.test(r5.error) && /--force/.test(r5.error), JSON.stringify(r5));
+    assert.strictEqual(spawned.length, n4, 'nothing spawned');
+    const r6 = homes.login('shared', { deps: ld([U.sh, 'shared@login.x']) });
+    assert(r6.ok && r6.matches, 'a pure renewal of the shared account: ' + JSON.stringify(r6));
+    assert.strictEqual(spawned[spawned.length - 1].dir, null, 'no CLAUDE_CONFIG_DIR for the shared home');
+    fs.unlinkSync(sess);
+
+    // 6. another vault/home writer runs: refused
+    const r7 = homes.login('office-dead', { deps: ld([U.off, 'office@login.x'], { writerCheck: () => ({ pid: 4242 }) }) });
+    assert(!r7.ok && /4242/.test(r7.error));
+    ok('login: a new home is prepared and linked; an existing one renewed; a wrong account said plainly; shared only as a renewal; a writer blocks; a dead slot records its home');
+  }
 }
 
 main()

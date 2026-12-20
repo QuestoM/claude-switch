@@ -341,6 +341,32 @@ async function main() {
     ok('accounts.collect gets deps.sessions; free = catalog({disk, sessions, machine}); autoMeasure once at start');
   }
 
+  // --- the accounts collect is preceded by the cheap shared-login reconcile; the policy section carries shared-login.json ---
+  {
+    const order = [];
+    const { collectors } = fakeCollectors({ accounts: { collect: () => (order.push('collect'), { accounts: [], cofounder: { available: false, error: null } }) } });
+    collectors.sharedLogin = { reconcile: async (a) => (order.push(['reconcile', a.deps]), { action: 'none' }) };
+    const slFile = path.join(tmp, 'shared-login.json');
+    fs.writeFileSync(slFile, JSON.stringify({ v: 1, generations: { abc: { accountUuid: 'u' } }, current: { accountUuid: 'u', email: 'u@example.com' }, lastResult: { at: 1, action: 'none' }, lastEvent: { at: 2, action: 'renewed' } }));
+    await withServer({ collectors }, async (s) => {
+      await s.refresh('accounts');
+      assert.deepStrictEqual(order, [['reconcile', { cheap: true }], 'collect'], 'cheap reconcile first, then the collect');
+      await s.refresh('policy');
+      const st = await req(s.port, 'GET', '/api/state', { token: s.token });
+      const sl = st.json.sections.policy.data.sharedLogin;
+      assert.deepStrictEqual(sl, { current: { accountUuid: 'u', email: 'u@example.com' }, lastResult: { at: 1, action: 'none' }, lastEvent: { at: 2, action: 'renewed' } }, 'no per-generation cache served');
+    });
+    // a hanging or throwing reconcile never blocks the collect
+    const { collectors: c2, calls: k2 } = fakeCollectors();
+    c2.sharedLogin = { reconcile: async () => { throw new Error('boom'); } };
+    await withServer({ collectors: c2 }, async (s) => {
+      await s.refresh('accounts');
+      assert.ok(k2.some((x) => x.name === 'accounts.collect'));
+    });
+    fs.rmSync(slFile, { force: true });
+    ok('accounts refresh: cheap shared-login reconcile first (failure never blocks); policy section serves shared-login.json without the generations');
+  }
+
   // --- ui.json and reuse ----------------------------------------------------------------
   {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), 'cs-ui-json-'));
@@ -593,7 +619,7 @@ async function main() {
         const { computed, health, ...rest } = p.data;
         void computed;
         void health;
-        assert.deepStrictEqual(rest, { route, fresh: true, ageMs: 60000, service: { installed: true, lastTickAt: route.tickAt }, mode: 'route', error: null });
+        assert.deepStrictEqual(rest, { route, fresh: true, ageMs: 60000, service: { installed: true, lastTickAt: route.tickAt }, mode: 'route', error: null, sharedLogin: null });
         // refreshed every 30 s while a page polls, not more often
         s._tick();
         await sleep(10);
@@ -676,8 +702,9 @@ async function main() {
     assert.strictEqual(new Set(keys).size, keys.length, 'no duplicate');
     const a1 = accs[0];
     assert.strictEqual(a1.logins.filter((l) => l.loginExpiresAt === a1.logins[0].loginExpiresAt).length, 2, 'fixture: shared and its vault entry end together');
-    assert.strictEqual(soon.filter((x) => x.label === 'charediblog').length, 1, 'charediblog once');
-    assert.strictEqual(soon.find((x) => x.label === 'charediblog').kind, 'shared', 'named by the home, not the vault entry');
+    assert.strictEqual(soon.filter((x) => x.account === a1.key).length, 1, 'the shared account once');
+    assert.strictEqual(soon.find((x) => x.account === a1.key).kind, 'shared', 'named by the home, not the vault entry');
+    assert.strictEqual(soon.find((x) => x.account === a1.key).label, 'shared', 'the home is named by its dir, not by the vault slot');
     assert.ok(soon.some((x) => x.label === 'gmail-max'));
     // real shape: the shared end from the feed in whole seconds, the vault entry's from the blob in ms
     const realAcc = [{ key: 'u-office', logins: [
@@ -695,6 +722,63 @@ async function main() {
     assert.strictEqual(folded.find((l) => l.id === 'shared').vaultAlias, 'charediblog');
     assert.strictEqual(L.foldLogins(accs[1]).length, accs[1].logins.length, 'nothing folded without a shared login');
     ok('policy card: red only when the file and the current decision both have nobody; amber when they differ; expiry banner deduplicated; vault alias folded');
+  }
+
+  // --- the policy card names the real account; the outside-login lines; sessions on another account ---
+  {
+    const src = fs.readFileSync(path.join(__dirname, '..', 'src', 'ui', 'web', 'app.js'), 'utf8');
+    const m = src.match(/\/\/ policyLogic:start[^\n]*\n([\s\S]*?)\/\/ policyLogic:end/);
+    const L = new Function(`${m[1]}; return { policyHeadline, outsideLoginLines, foreignSessionsText, homeIdentity, expiringLogins };`)();
+    const H = 3600 * 1000;
+    const D = 24 * H;
+    const now = new Date(2026, 11, 20, 12, 0).getTime();
+    // route.json still says office for the shared home; the shared login is gmail's now
+    const p = { fresh: true, route: { main: { home: 'shared', accountKey: 'u-office', email: 'office@example.com', rule: 'soonest_reset' } } };
+    const accs = [
+      { key: 'u-gmail', email: 'gmail@example.com', logins: [{ id: 'shared', kind: 'shared', state: 'ok' }, { id: 'vault:gmail-max', kind: 'vault', state: 'ok', activeShared: true }] },
+      { key: 'u-office', email: 'office@example.com', logins: [{ id: 'vault:office', kind: 'vault', state: 'invalid' }] },
+    ];
+    const hd = L.policyHeadline(p, accs);
+    assert.deepStrictEqual(hd, { home: 'shared', email: 'gmail@example.com', key: 'u-gmail', recomputing: true }, 'the real identity, and a quiet note that the route is recomputed');
+    assert.strictEqual(L.policyHeadline(Object.assign({}, p, { route: { main: { home: 'shared', accountKey: 'u-gmail', email: 'gmail@example.com' } } }), accs).recomputing, false);
+    // a stale route: new work starts on the shared home, named by what it holds
+    assert.strictEqual(L.policyHeadline({ fresh: false, route: { main: { home: 'quds1', accountKey: 'u-q', email: 'q@example.com' } } }, accs).email, 'gmail@example.com');
+    // the outside-login line, from lastEvent, for 24 h
+    const at = new Date(2026, 11, 20, 10, 42).getTime();
+    const sl = { lastEvent: { at, action: 'followed-outside-login', from: { slot: 'office', email: 'office@example.com', accountUuid: 'u-office' }, to: { slot: 'gmail-max', email: 'gmail@example.com', accountUuid: 'u-gmail' }, loginEndBefore: now - D, loginEndAfter: new Date(2027, 0, 18, 10, 42).getTime() } };
+    const lines = L.outsideLoginLines(sl, accs, now);
+    assert.deepStrictEqual(lines.map((x) => x.text), [
+      'ב-20.12 10:42 נעשה login מחוץ ל-claude-switch בתיקייה המשותפת: gmail@example.com במקום office@example.com. הכניסה נקלטה; בתוקף עד 18.1.',
+      'ל-office@example.com אין כרגע כניסה חיה; נדרש login.',
+    ]);
+    // the renewal command is its own field: one LTR element on the page, never split inside the Hebrew sentence
+    assert.strictEqual(lines[1].renewCommand, 'claude-switch login office');
+    const withHome = accs.map((a) => (a.key === 'u-office' ? Object.assign({}, a, { logins: a.logins.concat([{ id: 'env:work', kind: 'env', state: 'invalid' }]) }) : a));
+    assert.strictEqual(L.outsideLoginLines(sl, withHome, now)[1].renewCommand, 'claude-switch login work', 'an account with a home renews in that home');
+    assert.ok(/x\.renewCommand \? \[' לחידוש, בטרמינל: ', cmdEl\(x\.renewCommand\)\]/.test(src), 'rendered as the sentence, then the command element');
+    assert.ok(/const cmdEl = \(text\) => h\('code', \{ dir: 'ltr', class: 'mono cmd'/.test(src), 'one LTR monospace element');
+    // the ending-soon banner lists only living logins
+    const soonAccs = [{ key: 'u-office', logins: [
+      { id: 'vault:office', kind: 'vault', label: 'office', state: 'invalid', invalidSince: now - D, loginExpiresAt: now + 7 * D },
+      { id: 'env:nohome', kind: 'env', label: 'nohome', state: 'no_login', loginExpiresAt: now + 6 * D },
+      { id: 'env:work', kind: 'env', label: 'work', state: 'ok', loginExpiresAt: now + 5 * D },
+    ] }];
+    assert.deepStrictEqual(L.expiringLogins(soonAccs, now, 14 * D).map((x) => x.label), ['work'], 'a dead slot and a home with no login are not "ending soon"');
+    assert.deepStrictEqual(L.outsideLoginLines(sl, accs, at + 25 * H), [], 'gone after 24 h');
+    const living = accs.map((a) => (a.key === 'u-office' ? Object.assign({}, a, { logins: [{ id: 'vault:office', kind: 'vault', state: 'expired' }] }) : a));
+    assert.strictEqual(L.outsideLoginLines(sl, living, now).length, 1, 'no "no living login" line while one may live');
+    const ren = { lastEvent: { at, action: 'renewed', from: sl.lastEvent.to, to: sl.lastEvent.to, loginEndBefore: new Date(2026, 11, 22, 9, 0).getTime(), loginEndAfter: new Date(2027, 0, 19, 9, 0).getTime() } };
+    assert.deepStrictEqual(L.outsideLoginLines(ren, accs, now).map((x) => x.text), ['הכניסה של gmail@example.com חודשה ב-login מהטרמינל; בתוקף עד 19.1 (היה 22.12).']);
+    // sessions that began on another account
+    assert.deepStrictEqual(L.foreignSessionsText({ foreignSessions: [{ accountUuid: 'u-office', email: 'office@example.com', count: 3 }] }), ['3 סשנים התחילו על office@example.com ויבקשו לבחור חשבון בהודעה הבאה']);
+    assert.deepStrictEqual(L.foreignSessionsText({ foreignSessions: [{ accountUuid: 'u-office', email: null, count: 1 }] }), ['סשן אחד התחיל על חשבון אחר ויבקש לבחור חשבון בהודעה הבאה']);
+    // the page renders these, and never the stale-mismatch text
+    assert.ok(src.includes('policyHeadline(p, accs)') && src.includes('outsideLoginLines(p.sharedLogin'), 'the card uses them');
+    assert.ok(!/שייך לחשבון אחר ממה ש|שייך לחשבון אחר מזה ש/.test(src + fs.readFileSync(path.join(__dirname, '..', 'src', 'ui', 'accounts.js'), 'utf8')), 'the stale-mismatch text exists nowhere');
+    // the demo fixture carries an event
+    const fx2 = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'src', 'ui', 'demo-fixture.json'), 'utf8'));
+    assert.strictEqual(L.outsideLoginLines(fx2.sections.policy.data.sharedLogin, fx2.sections.accounts.data.accounts, fx2.fixtureNow).length, 2);
+    ok('policy card: the first line names the routed home\'s real account (route recomputed when stale about it); outside-login, renewal and no-living-login lines; sessions on another account');
   }
 
   // --- the page's Hebrew durations follow the CLI's ---

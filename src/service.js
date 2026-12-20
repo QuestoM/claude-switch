@@ -530,7 +530,7 @@ async function tickOnce(st, reconciler, c, deps = {}) {
   }
 
   try {
-    sw.applyAccount(v, next.id);
+    await sw.applyAccount(v, next.id);
   } catch (e) {
     logBoth(`watch: swap to "${next.id}" FAILED: ${e.message}`);
     return Object.assign(summary, { action: 'swap-failed', error: e.message });

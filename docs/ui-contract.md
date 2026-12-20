@@ -117,13 +117,16 @@ AccountsData = {
     logins: [{
       id: string,                // "shared" | "env:quds2" | "vault:gmail-max"
       kind: "shared"|"env"|"vault",
-      label: string,             // "charediblog", "quds2", "gmail-max"
-      activeShared: boolean,     // vault entry that is the live shared login right now
+      label: string,             // "shared", "quds2", "gmail-max": a home by its dir, a vault entry by its slot
+      activeShared: boolean,     // vault entry that is the live shared login right now (shown as "רשומה בכספת בשם X")
       state: "ok"|"expired"|"no_login"|"invalid"|"unreachable"|"unknown",
       stateReason: string|null,  // Hebrew
       accessExpiresAt: number|null, invalidSince: number|null,
       users: string[],           // e.g. ["דונה"]
-      sessionCount: number
+      sessionCount: number,
+      foreignSessions?: [{accountUuid: string, email: string|null, count: number}]
+                                 // home logins only: sessions whose transcript session-owner is another
+                                 // account than the one the home holds now
     }],
     windows: [{
       kind: string, label: string,          // label Hebrew: "5 שעות", "שבועי (הכל)", "שבועי Fable"
@@ -146,6 +149,15 @@ MeasureResult = {
   refreshedToken: boolean, probed: boolean, tookMs: number
 }
 ```
+Identity rules (tested): an account's email comes from its accountUuid only:
+the profile answer recorded at measurement (`usage/<key>.json` `identity:
+{accountUuid, email, at}`), else a home's identity file naming that uuid,
+else `shared-login.json`, else a vault slot's identity with that uuid. Never
+from a label, a marker file or `vault.activeId`. When the vault's active slot
+is another account than the shared Keychain's, the shared row says only that
+it is not filed yet, or (after an undecided reconcile) that the owner is not
+known yet and when it is tried again.
+
 Provenance rules (tested): per window kind the newest reading wins; a
 `measured` reading older than 30 minutes and anything from `estimates/` is
 `estimate`; a reading whose `resetsAt` is in the past has `percent: null`,
@@ -260,6 +272,29 @@ section (cached read) every 15 s; a failed disk read is retried after 60 s.
 
 `claude-switch ui [--serve|--url|--stop|--demo|--browser]`,
 `claude-switch app install|uninstall|status`, `claude-switch usage ...`.
+
+### The policy card's account lines
+
+- First line, always: "עבודה חדשה מתחילה על: <email>", the account the routed
+  home (route main when the route is fresh, else `shared`) holds now, read from
+  the accounts section. When the route recorded another `accountKey` for that
+  home, the real one is shown with a quiet note that the route is recomputed.
+- For 24 h after `sharedLogin.lastEvent`: "ב-<d.m HH:MM> נעשה login מחוץ
+  ל-claude-switch בתיקייה המשותפת: <to> במקום <from>. הכניסה נקלטה; בתוקף עד
+  <d.m>." or, for a renewal, "הכניסה של <email> חודשה ב-login מהטרמינל; בתוקף עד
+  <d.m> (היה <d.m>)."
+- When the account left behind has no login that may live: "ל-<email> אין כרגע
+  כניסה חיה; נדרש login." then "לחידוש, בטרמינל:" and the command
+  `claude-switch login <name>` (<name> its home, else its vault slot). The
+  command is its own field (`renewCommand`, also on `route.parked[]`) and is
+  rendered as ONE `<code dir="ltr" class="mono cmd">` element, selected and
+  copied whole, never passed through the mixed-text splitter.
+- The "כניסות פגות בקרוב" banner lists living logins only: never a login in
+  state `invalid` or `no_login`, never a slot with `invalidSince`.
+- A dead vault slot with `livesInHome` says so in its stateReason ("החשבון חי
+  עכשיו בבית <home>").
+- On a home's row, from `foreignSessions`: "<n> סשנים התחילו על <email> ויבקשו
+  לבחור חשבון בהודעה הבאה".
 
 ## 5. The app shell (owner: shell agent)
 

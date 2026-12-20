@@ -80,6 +80,8 @@
   /** Left-to-right island inside the RTL flow: ids, paths, numbers, emails, models. */
   const ltr = (text, cls) => h('bdi', { dir: 'ltr', class: cls }, text == null ? '—' : String(text));
   const num = (text, cls) => ltr(text, ['num', cls].filter(Boolean).join(' '));
+  /** A command as ONE left-to-right monospace element, selected and copied whole (never split by mixed()). */
+  const cmdEl = (text) => h('code', { dir: 'ltr', class: 'mono cmd', 'data-key': 'cmd' }, String(text));
   /**
    * Hebrew text from the collectors with English, ids, paths or numbers inside:
    * every Latin/number run becomes its own LTR island, so "(400 invalid_grant)"
@@ -616,7 +618,8 @@
           l.state !== 'invalid' && l.stateReason ? h('span', { class: 'muted reason' }, mixed(l.stateReason)) : null,
           loginExpiry(l),
           routeChips(l.id),
-          h('span', { class: 'muted sess-count' }, l.sessionCount === 1 ? 'סשן אחד' : l.sessionCount ? `${l.sessionCount} סשנים` : '')))),
+          h('span', { class: 'muted sess-count' }, l.sessionCount === 1 ? 'סשן אחד' : l.sessionCount ? `${l.sessionCount} סשנים` : ''),
+          foreignSessionsText(l).map((t, i) => h('span', { class: 'warn-text small foreign-sessions', 'data-key': `fs-${i}` }, mixed(t)))))),
       h('div', { class: 'windows' }, acc.windows.length ? acc.windows.map(windowRow) : h('p', { class: 'empty' }, 'אין קריאות לחשבון הזה עדיין.')),
       !can && acc.measure && acc.measure.note ? h('p', { class: 'measure-note', 'data-key': 'note' }, mixed(acc.measure.note)) : null,
       offer,
@@ -666,6 +669,8 @@
       const ls = (a.logins || []).slice().sort((x, y) => Number(x.kind === 'vault') - Number(y.kind === 'vault'));
       const mine = [];
       for (const l of ls) {
+        // only logins that are alive: never a slot marked dead, never a home with no login
+        if (l.state === 'invalid' || l.state === 'no_login' || l.invalidSince) continue;
         if (l.loginExpiresAt == null || l.loginExpiresAt <= now || l.loginExpiresAt - now > soonMs) continue;
         if (mine.some((e) => Math.abs(e.at - l.loginExpiresAt) < HOUR)) continue;
         mine.push({ id: l.id, label: l.label, kind: l.kind, at: l.loginExpiresAt, account: a.key });
@@ -673,6 +678,73 @@
       out.push(...mine);
     }
     return out.sort((x, y) => x.at - y.at);
+  }
+  // Identity is read from the credential, never from a label: the account a home holds is the
+  // account (in the accounts section) whose logins include that home's login, at render time.
+  const pad2 = (n) => String(n).padStart(2, '0');
+  const dm = (ms) => { const d = new Date(ms); return `${d.getDate()}.${d.getMonth() + 1}`; };
+  const dmhm = (ms) => { const d = new Date(ms); return `${d.getDate()}.${d.getMonth() + 1} ${pad2(d.getHours())}:${pad2(d.getMinutes())}`; };
+  const loginIdOfHome = (home) => (home === 'shared' ? 'shared' : home ? `env:${home}` : null);
+  function homeIdentity(accounts, home) {
+    const id = loginIdOfHome(home);
+    const a = (accounts || []).find((x) => (x.logins || []).some((l) => l.id === id));
+    return a ? { key: a.key, email: a.email || null } : null;
+  }
+  /**
+   * The policy card's first line: where new work starts (the route's main when the route is fresh,
+   * else the shared home), named by the real identity of that home now. `recomputing` when the
+   * route recorded another account for that home than the one it holds now.
+   */
+  function policyHeadline(p, accounts) {
+    const route = (p && p.route) || null;
+    const main = route && route.main ? route.main : null;
+    const home = p && p.fresh && main ? main.home : 'shared';
+    const recorded = main && main.home === home ? main : null;
+    const real = homeIdentity(accounts, home);
+    const recomputing = !!(real && recorded && recorded.accountKey && real.key !== recorded.accountKey);
+    const email = real ? real.email : recorded ? recorded.email || null : null;
+    return { home, email, key: real ? real.key : recorded ? recorded.accountKey || null : null, recomputing };
+  }
+  /** Does the account still have a login that may be alive (a home login that is there, or a vault copy not known dead)? */
+  function hasLivingLogin(accounts, uuid) {
+    const a = (accounts || []).find((x) => x.key === uuid);
+    if (!a) return false;
+    return (a.logins || []).some((l) => (l.kind === 'vault' ? l.state === 'ok' || l.state === 'expired' : l.state === 'ok' || l.state === 'expired' || l.state === 'unreachable'));
+  }
+  /**
+   * The command that renews an account without a living login: a login in a home of its own (its
+   * home when it has one, else one named by its vault slot), which stops no running session.
+   */
+  function renewCommand(accounts, who) {
+    const a = (accounts || []).find((x) => x.key === who.accountUuid);
+    const env = a && (a.logins || []).find((l) => l.kind === 'env');
+    return `claude-switch login ${env ? env.id.slice(4) : who.slot || 'account'}`;
+  }
+  /** The lines shown for 24 h after a login made outside claude-switch (shared-login.json lastEvent). */
+  function outsideLoginLines(sl, accounts, now) {
+    const ev = sl && sl.lastEvent;
+    if (!ev || typeof ev.at !== 'number' || now - ev.at > 24 * 3600 * 1000 || now < ev.at - 60000) return [];
+    const to = ev.to || {};
+    const from = ev.from || {};
+    const until = ev.loginEndAfter != null ? `בתוקף עד ${dm(ev.loginEndAfter)}` : null;
+    const out = [];
+    if (ev.action === 'renewed') {
+      out.push({ key: 'renewed', text: `הכניסה של ${to.email || to.slot || 'החשבון'} חודשה ב-login מהטרמינל${until ? `; ${until}` : ''}${ev.loginEndBefore != null ? ` (היה ${dm(ev.loginEndBefore)})` : ''}.` });
+      return out;
+    }
+    if (ev.action !== 'followed-outside-login' && ev.action !== 'added-outside-login') return out;
+    out.push({ key: 'outside-login', text: `ב-${dmhm(ev.at)} נעשה login מחוץ ל-claude-switch בתיקייה המשותפת: ${to.email || to.slot || 'חשבון לא מזוהה'}${from.email ? ` במקום ${from.email}` : ''}. הכניסה נקלטה${until ? `; ${until}` : ''}.` });
+    if (from.accountUuid && from.accountUuid !== to.accountUuid && !hasLivingLogin(accounts, from.accountUuid)) {
+      out.push({ key: 'no-live-login', text: `ל-${from.email || from.slot} אין כרגע כניסה חיה; נדרש login.`, renewCommand: renewCommand(accounts, from) });
+    }
+    return out;
+  }
+  /** One line on a home's row: its sessions that began on another account than the one it holds now. */
+  function foreignSessionsText(l) {
+    return ((l && l.foreignSessions) || []).filter((f) => f && f.count > 0).map((f) => {
+      const who = f.email || 'חשבון אחר';
+      return f.count === 1 ? `סשן אחד התחיל על ${who} ויבקש לבחור חשבון בהודעה הבאה` : `${f.count} סשנים התחילו על ${who} ויבקשו לבחור חשבון בהודעה הבאה`;
+    });
   }
   /** The vault entry that is the live shared login is the shared login itself: one line, not two. */
   function foldLogins(acc) {
@@ -801,13 +873,21 @@
         !p.service.installed ? h('div', { class: 'small' }, 'שירות המדיניות לא מותקן (claude-switch policy install)') : null));
     }
     const main = route.main;
-    const mainCand = main && (route.candidates || []).find((c) => c.home === main.home);
+    const accs = (data('accounts') && data('accounts').accounts) || [];
+    // The first line answers one question: which account new work starts on, read from the routed home's credential now.
+    const head = policyHeadline(p, accs);
+    const onMain = !!(main && head.home === main.home);
     kids.push(h('div', { class: 'pc-line', 'data-key': 'l1' },
       h('div', { class: 'pc-what' }, 'עבודה חדשה מתחילה על:'),
       h('div', { class: 'pc-body' },
-        main ? who(main) : h('span', null, 'הכניסה המשותפת'),
-        main ? h('div', { class: 'muted small' }, 'הכלל: ', RULE_TEXT[main.rule] || main.rule) : null,
-        main && main.weekly ? windowRow(readingWindow(main.weekly, 'weekly_all', 'שבועי (הכל)')) : null)));
+        h('span', { class: 'seq' }, head.email ? ltr(head.email) : h('span', { class: 'muted' }, 'חשבון לא מזוהה'), h('span', { class: 'muted' }, '(', ltr(head.home, 'mono'), ')')),
+        head.recomputing ? h('div', { class: 'muted small', 'data-key': 'recomputing' }, 'המסלול נכתב כשבתיקייה הזו הייתה כניסה של חשבון אחר; הוא מחושב מחדש בריצה הבאה') : null,
+        onMain ? h('div', { class: 'muted small' }, 'הכלל: ', RULE_TEXT[main.rule] || main.rule) : null,
+        onMain && main.weekly && !head.recomputing ? windowRow(readingWindow(main.weekly, 'weekly_all', 'שבועי (הכל)')) : null)));
+    for (const x of outsideLoginLines(p.sharedLogin, accs, Date.now())) {
+      kids.push(h('p', { class: x.key === 'no-live-login' ? 'notice warn' : 'pc-quiet', 'data-key': x.key, role: 'status' }, mixed(x.text),
+        x.renewCommand ? [' לחידוש, בטרמינל: ', cmdEl(x.renewCommand)] : null));
+    }
     const fable = route.fable;
     kids.push(h('div', { class: 'pc-line', 'data-key': 'l2' },
       h('div', { class: 'pc-what' }, 'עבודה שצריכה Fable:'),
@@ -831,7 +911,7 @@
       h('div', { class: 'pc-body' }, !nx ? h('span', null, 'אין מעבר מתוכנן')
         : h('span', { class: 'seq wrap' },
             h('span', null, `${when(nx.at)} (${until(nx.at)}), כש-`),
-            main ? (main.email ? ltr(main.email) : ltr(main.home, 'mono')) : h('span', null, 'החשבון הנוכחי'),
+            main ? (onMain && head.email ? ltr(head.email) : main.email ? ltr(main.email) : ltr(main.home, 'mono')) : h('span', null, 'החשבון הנוכחי'),
             h('span', null, 'מתאפס. הבא בתור:'),
             nx.then ? (nx.then.email ? ltr(nx.then.email) : ltr(nx.then.home, 'mono')) : h('span', null, 'לא ידוע'),
             nx.then ? h('span', { class: 'muted' }, '(', ltr(nx.then.home, 'mono'), ')') : null),
@@ -860,7 +940,9 @@
           (route.parked || []).map((x) => h('tr', { 'data-key': `pk-${x.vaultId}`, class: 'parked' },
             h('td', null, ltr(x.vaultId, 'mono')),
             h('td', null, x.email ? ltr(x.email) : h('span', { class: 'muted' }, '—')),
-            h('td', { colspan: 4 }, h('span', { class: 'muted small' }, 'אין בית: רק בכספת'), x.why ? h('span', { class: 'muted small' }, ' · ', mixed(x.why)) : null))))) : null));
+            h('td', { colspan: 4 }, h('span', { class: 'muted small' }, 'אין בית: רק בכספת'), x.reasonText ? h('span', { class: 'muted small' }, ' · ', x.reasonText) : null,
+              x.why ? h('span', { class: 'muted small' }, ' · ', mixed(x.why)) : null,
+              x.renewCommand ? h('span', { class: 'small' }, ' · לחידוש, בטרמינל: ', cmdEl(x.renewCommand)) : null))))) : null));
     return h('section', { class: ['policy-card', flags.red ? 'has-alert' : null], 'data-key': 'policy' }, kids);
   }
 

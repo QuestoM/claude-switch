@@ -19,6 +19,8 @@ const path = require('path');
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'claude-switch-ui-accounts-'));
 const stateDir = path.join(tmp, 'state');
 process.env.CLAUDE_SWITCH_DIR = stateDir;
+// Any default credential read or write in this file lands on a throwaway Keychain service, never the real login.
+process.env.CLAUDE_SWITCH_KEYCHAIN_SERVICE = `claude-switch-ui-accounts-test-${process.pid}-unused`;
 delete process.env.COFOUNDER_DIR;
 
 const cfg = require('../src/config');
@@ -372,7 +374,7 @@ test('collect (native): grouping by uuid, logins, states, estimates', async () =
 
   const a = findAcc(data, UUID_A);
   const sh = a.logins.find((l) => l.id === 'shared');
-  assert.strictEqual(sh.label, 'charediblog');
+  assert.strictEqual(sh.label, 'shared', 'a home is named by its dir; the vault slot name is not its identity');
   assert.strictEqual(sh.state, 'ok');
   assert.strictEqual(sh.sessionCount, 2);
   const cbv = a.logins.find((l) => l.id === 'vault:charediblog');
@@ -1170,6 +1172,332 @@ test('measure("all") never fans out a refresh, a probe or a retry', async () => 
   assert(!fcalls.some((c) => c[0] === 'measure'), 'no probe through "all"');
   assert(/Haiku/.test(r2.results.find((x) => x.key === UUID_N).stateReason));
   ok('measure("all"): allowRefresh, probe and retryDead ignored; results carry the needs-refresh reason');
+});
+
+// --- the shared login: identity from the credential, never from a label ---------------------
+
+const sharedLogin = require('../src/shared-login');
+const swap = require('../src/swap');
+
+const UU_OF = 'eeeeeeee-5555-4555-8555-eeeeeeeeeeee'; // office
+const UU_GM = 'ffffffff-6666-4666-8666-ffffffffffff'; // gmail
+const UU_C = '99999999-7777-4777-8777-999999999999'; // a third account
+const UU_NEW = '88888888-8888-4888-8888-888888888888'; // never seen by the vault
+const SL = {
+  ofAT: 'sk-ant-oat01-SL-OFFICE-A1', ofRT: 'sk-ant-ort01-SL-OFFICE-R1', ofAT2: 'sk-ant-oat01-SL-OFFICE-A2', ofRT2: 'sk-ant-ort01-SL-OFFICE-R2', ofAT0: 'sk-ant-oat01-SL-OFFICE-A0', ofRT0: 'sk-ant-ort01-SL-OFFICE-R0',
+  gmAT: 'sk-ant-oat01-SL-GMAIL-A1', gmRT: 'sk-ant-ort01-SL-GMAIL-R1', gmAT2: 'sk-ant-oat01-SL-GMAIL-A2', gmRT2: 'sk-ant-ort01-SL-GMAIL-R2', gmAT3: 'sk-ant-oat01-SL-GMAIL-A3',
+  cAT: 'sk-ant-oat01-SL-THIRD-A1', cRT: 'sk-ant-ort01-SL-THIRD-R1',
+  nwAT: 'sk-ant-oat01-SL-NEW-A1', nwRT: 'sk-ant-ort01-SL-NEW-R1',
+};
+const slBlob = (at, rt, exp, uuid, rtExp) => blob(at, rt, exp, uuid, rtExp != null ? { refreshTokenExpiresAt: rtExp } : {});
+
+function slVault(now, mutate) {
+  const v = vault.emptyVault();
+  vault.upsertAccount(v, 'office', { credentials: slBlob(SL.ofAT, SL.ofRT, now + H, UU_OF, now + 2 * 24 * H), identity: { emailAddress: 'office@example.com', accountUuid: UU_OF }, lastCapturedAt: now - 12 * H });
+  vault.upsertAccount(v, 'gmail-max', { credentials: slBlob(SL.gmAT, SL.gmRT, now - 3 * H, UU_GM, now + 5 * 24 * H), identity: { emailAddress: 'gmail@example.com', accountUuid: UU_GM }, invalidSince: now - 24 * H, invalidReason: 'refresh rejected' });
+  vault.upsertAccount(v, 'third', { credentials: slBlob(SL.cAT, SL.cRT, now + 6 * H, UU_C, now + 20 * 24 * H), identity: { emailAddress: 'third@example.com', accountUuid: UU_C } });
+  v.activeId = 'office';
+  if (mutate) mutate(v);
+  vault.save(v);
+  return v;
+}
+
+/** One world for src/shared-login.js: the shared blob, the profile server, the identity file, the log. */
+function slWorld(now, { live, owners = {}, identityFile = null, profile = null, otherWriter = null } = {}) {
+  const calls = { profile: [], log: [], lockHeld: null };
+  const state = { live };
+  const deps = {
+    readShared: () => {
+      if (state.live instanceof Error) throw state.live;
+      return state.live;
+    },
+    readIdentity: () => identityFile,
+    fetchProfile: async (tok) => {
+      calls.profile.push(tok);
+      if (profile) return profile(tok);
+      const o = owners[tok];
+      return o ? { ok: true, status: 200, accountUuid: o[0], emailAddress: o[1], organizationName: null } : null;
+    },
+    log: (l) => calls.log.push(l),
+    guard: {
+      take: (n) => accounts.takeRefreshLock(n, {}),
+      release: () => accounts.releaseRefreshLock(),
+      otherWriter: async () => {
+        calls.lockHeld = fs.existsSync(path.join(stateDir, 'vault-refresh.lock'));
+        if (otherWriter) otherWriter();
+        return null;
+      },
+    },
+  };
+  return { deps, calls, state };
+}
+const slotJson = (id) => JSON.stringify(vault.getAccount(vault.load(), id));
+const slState = () => JSON.parse(fs.readFileSync(path.join(stateDir, 'shared-login.json'), 'utf8'));
+function slReset() {
+  fs.rmSync(path.join(stateDir, 'shared-login.json'), { force: true });
+  fs.rmSync(path.join(stateDir, 'vault-refresh.lock'), { force: true });
+}
+function noTokenIn(text, what) {
+  for (const t of Object.values(SL)) assert(!String(text).includes(t), `${what}: no token value`);
+}
+
+test('shared login: an outside /login to a known account moves the blob to that account\'s slot; the old active slot is byte-identical', async () => {
+  resetState();
+  slReset();
+  const now = Date.now();
+  slVault(now);
+  const officeBefore = slotJson('office');
+  const live = slBlob(SL.gmAT2, SL.gmRT2, now + 8 * H, UU_GM, now + 30 * 24 * H);
+  // a concurrent update of another slot, made while the reconcile holds the lock, must survive
+  const w = slWorld(now, { live, owners: { [SL.gmAT2]: [UU_GM, 'gmail@example.com'], [SL.gmAT3]: [UU_GM, 'gmail@example.com'] }, otherWriter: () => {
+    const v = vault.load();
+    vault.getAccount(v, 'third').lastVerifiedAt = 12345;
+    vault.save(v);
+  } });
+  const r = await sharedLogin.reconcile({ now, deps: w.deps });
+  assert.strictEqual(r.action, 'followed-outside-login', JSON.stringify(r));
+  const v = vault.load();
+  assert.strictEqual(v.activeId, 'gmail-max');
+  const gm = vault.getAccount(v, 'gmail-max');
+  assert.strictEqual(gm.credentials, live, 'the slot of the account the blob belongs to holds it');
+  assert(!gm.invalidSince && gm.lastCapturedAt === now && gm.lastActivatedAt === now, 'invalid mark cleared, times set');
+  assert.strictEqual(gm.identity.accountUuid, UU_GM);
+  assert.strictEqual(slotJson('office'), officeBefore, 'the previously active slot is byte-identical');
+  assert.strictEqual(vault.getAccount(v, 'third').lastVerifiedAt, 12345, 'a concurrent update made under the lock is not lost (re-loaded inside it)');
+  assert.strictEqual(w.calls.lockHeld, true, 'vault-refresh.lock held during the write');
+  assert(!fs.existsSync(path.join(stateDir, 'vault-refresh.lock')), 'lock released');
+  const lines = w.calls.log.filter((l) => /^shared-login:/.test(l));
+  assert.strictEqual(lines.length, 1, 'one switch.log line');
+  assert(/gmail@example\.com/.test(lines[0]) && /office@example\.com/.test(lines[0]) && /"gmail-max"/.test(lines[0]), lines[0]);
+  assert(/\d{4}-\d\d-\d\dT[\d:.]+Z -> \d{4}-\d\d-\d\dT[\d:.]+Z/.test(lines[0]), 'login end before and after as ISO dates: ' + lines[0]);
+  const st = slState();
+  assert.deepStrictEqual(
+    { action: st.lastEvent.action, from: st.lastEvent.from, to: st.lastEvent.to, after: st.lastEvent.loginEndAfter, before: st.lastEvent.loginEndBefore },
+    { action: 'followed-outside-login', from: { slot: 'office', email: 'office@example.com', accountUuid: UU_OF }, to: { slot: 'gmail-max', email: 'gmail@example.com', accountUuid: UU_GM }, after: now + 30 * 24 * H, before: now + 5 * 24 * H }
+  );
+  assert.strictEqual(st.current.accountUuid, UU_GM);
+  noTokenIn(fs.readFileSync(path.join(stateDir, 'shared-login.json'), 'utf8'), 'shared-login.json');
+  noTokenIn(lines.join('\n'), 'log');
+  noTokenIn(JSON.stringify(r), 'result');
+  // the same refresh token with a new access token: the cached answer, no network call
+  const n0 = w.calls.profile.length;
+  w.state.live = slBlob(SL.gmAT3, SL.gmRT2, now + 9 * H, UU_GM, now + 30 * 24 * H);
+  const r2 = await sharedLogin.reconcile({ now: now + 60000, deps: w.deps });
+  assert.strictEqual(r2.action, 'adopted-rotation');
+  assert.strictEqual(w.calls.profile.length, n0, 'cached per refresh-token fingerprint: no profile call');
+  assert.strictEqual(w.calls.log.length, 1, 'a rotation is not logged');
+  ok('shared login: outside /login to a known account -> its slot, active; the old slot byte-identical; one log line; lastEvent; lock + reload');
+});
+
+test('shared login: an outside /login to an account the vault never saw adds a slot named from the email, active', async () => {
+  resetState();
+  slReset();
+  const now = Date.now();
+  slVault(now);
+  const officeBefore = slotJson('office');
+  const live = slBlob(SL.nwAT, SL.nwRT, now + 8 * H, UU_NEW, now + 30 * 24 * H);
+  const w = slWorld(now, { live, owners: { [SL.nwAT]: [UU_NEW, 'new.person@example.com'] } });
+  const r = await sharedLogin.reconcile({ now, deps: w.deps });
+  assert.strictEqual(r.action, 'added-outside-login');
+  const v = vault.load();
+  assert.strictEqual(v.activeId, 'new-person');
+  const a = vault.getAccount(v, 'new-person');
+  assert.strictEqual(a.credentials, live);
+  assert.deepStrictEqual([a.identity.accountUuid, a.identity.emailAddress], [UU_NEW, 'new.person@example.com']);
+  assert.strictEqual(slotJson('office'), officeBefore, 'the old active slot is byte-identical');
+  assert.strictEqual(w.calls.log.filter((l) => /^shared-login: added-outside-login/.test(l)).length, 1);
+  assert.strictEqual(slState().lastEvent.to.slot, 'new-person');
+  ok('shared login: outside /login to a new account -> a new active slot from the email; the old slot byte-identical');
+});
+
+test('a switch right after an outside login: the outgoing blob goes to the slot of its own account, the active one is untouched', async () => {
+  resetState();
+  slReset();
+  const now = Date.now();
+  slVault(now);
+  const officeBefore = slotJson('office');
+  const outgoing = slBlob(SL.gmAT2, SL.gmRT2, now + 8 * H, UU_GM, now + 30 * 24 * H);
+  let live = outgoing;
+  const writes = [];
+  const fakeCreds = {
+    readActive: () => live,
+    writeActive: (b) => {
+      writes.push(b);
+      live = b;
+    },
+    writeIdentity: () => writes.push('identity'),
+    readIdentity: () => ({ accountUuid: UU_GM, emailAddress: 'gmail@example.com' }),
+    fetchProfile: async (tok) => (tok === SL.gmAT2 ? { ok: true, status: 200, accountUuid: UU_GM, emailAddress: 'gmail@example.com' } : null),
+  };
+  const v = vault.load();
+  assert.strictEqual(v.activeId, 'office');
+  const cBlob = vault.getAccount(v, 'third').credentials;
+  await swap.applyAccount(v, 'third', { deps: { creds: fakeCreds, log: () => {} } });
+  const v2 = vault.load();
+  assert.strictEqual(vault.getAccount(v2, 'gmail-max').credentials, outgoing, "the outgoing blob is in its own account's slot");
+  assert.strictEqual(slotJson('office'), officeBefore, 'the active slot is byte-identical');
+  assert(!vault.getAccount(v2, 'office').credentials.includes(SL.gmRT2), 'nothing of gmail is in office');
+  assert.strictEqual(live, cBlob, 'the target is live');
+  assert.strictEqual(v2.activeId, 'third');
+  ok('applyAccount after an outside login: outgoing blob -> its owner\'s slot; the recorded active slot untouched');
+});
+
+test('shared login: a rotation is adopted, an older generation is not, and no path writes the Keychain', async () => {
+  resetState();
+  slReset();
+  const now = Date.now();
+  slVault(now);
+  const saved = { writeActive: creds.writeActive, writeIdentity: creds.writeIdentity };
+  creds.writeActive = () => {
+    throw new Error('writeActive must never be called by shared-login');
+  };
+  creds.writeIdentity = () => {
+    throw new Error('writeIdentity must never be called by shared-login');
+  };
+  try {
+    const newer = slBlob(SL.ofAT2, SL.ofRT2, now + 8 * H, UU_OF, now + 2 * 24 * H);
+    const w = slWorld(now, { live: newer, owners: { [SL.ofAT2]: [UU_OF, 'office@example.com'], [SL.ofAT0]: [UU_OF, 'office@example.com'] } });
+    const r = await sharedLogin.reconcile({ now, deps: w.deps });
+    assert.strictEqual(r.action, 'adopted-rotation');
+    const of = vault.getAccount(vault.load(), 'office');
+    assert.strictEqual(of.credentials, newer);
+    assert.strictEqual(of.lastCapturedAt, now);
+    assert.strictEqual(w.calls.log.length, 0, 'a rotation is not logged');
+    // an older generation of the same account (access token ends 6 h before the stored one)
+    const before = fs.readFileSync(cfg.vaultFile, 'utf8');
+    w.state.live = slBlob(SL.ofAT0, SL.ofRT0, now + 2 * H, UU_OF, now + 2 * 24 * H);
+    const r2 = await sharedLogin.reconcile({ now: now + 1000, deps: w.deps });
+    assert.strictEqual(r2.action, 'older-generation');
+    assert.strictEqual(fs.readFileSync(cfg.vaultFile, 'utf8'), before, 'nothing written');
+  } finally {
+    Object.assign(creds, saved);
+  }
+  const src = fs.readFileSync(path.join(__dirname, '..', 'src', 'shared-login.js'), 'utf8');
+  assert(!/writeActive|writeIdentity|keychainWrite|add-generic-password/.test(src), 'shared-login.js has no Keychain or identity-file write');
+  ok('shared login: newer same-account blob adopted, older one leaves the vault byte-identical; writeActive never called');
+});
+
+test('shared login: server unreachable with a mismatching identity file -> unknown, nothing written; capture and switch refuse; a rejected token writes nothing', async () => {
+  resetState();
+  slReset();
+  const now = Date.now();
+  slVault(now);
+  const before = fs.readFileSync(cfg.vaultFile, 'utf8');
+  const live = slBlob(SL.gmAT2, SL.gmRT2, now + 8 * H, UU_GM, now + 30 * 24 * H);
+  const w = slWorld(now, { live, identityFile: { accountUuid: UU_GM, emailAddress: 'gmail@example.com' } });
+  const r = await sharedLogin.reconcile({ now, deps: w.deps });
+  assert.strictEqual(r.action, 'unknown');
+  assert.strictEqual(fs.readFileSync(cfg.vaultFile, 'utf8'), before, 'vault unchanged');
+  const st = slState();
+  assert.strictEqual(st.lastResult.action, 'unknown');
+  assert(st.lastResult.nextTryAt > now, 'tried again later');
+  // the identity file naming the active slot's account: a rotation, even offline
+  const w2 = slWorld(now, { live: slBlob(SL.ofAT2, SL.ofRT2, now + 8 * H, UU_OF, now + 2 * 24 * H), identityFile: { accountUuid: UU_OF, emailAddress: 'office@example.com' } });
+  assert.strictEqual((await sharedLogin.reconcile({ now, deps: w2.deps })).action, 'adopted-rotation');
+  slVault(now);
+  // capture and a switch refuse while the owner is unknown
+  const writes = [];
+  const fakeCreds = {
+    readActive: () => live,
+    writeActive: (b) => writes.push(b),
+    writeIdentity: () => writes.push('identity'),
+    readIdentity: () => ({ accountUuid: UU_GM, emailAddress: 'gmail@example.com' }),
+    fetchProfile: async () => null,
+  };
+  const before2 = fs.readFileSync(cfg.vaultFile, 'utf8');
+  await assert.rejects(() => swap.captureActiveWithIdentity(vault.load(), { strict: true, deps: { creds: fakeCreds, log: () => {} } }), /Cannot tell whose login is live/);
+  await assert.rejects(() => swap.applyAccount(vault.load(), 'third', { deps: { creds: fakeCreds, log: () => {} } }), /Cannot tell whose login is live/);
+  assert.deepStrictEqual(writes, [], 'nothing written to the live login');
+  assert.strictEqual(fs.readFileSync(cfg.vaultFile, 'utf8'), before2, 'nothing captured');
+  // the server rejects the (unexpired) access token: nothing written
+  const w3 = slWorld(now, { live, profile: () => ({ ok: false, status: 401, invalid: true }) });
+  const r3 = await sharedLogin.reconcile({ now, deps: w3.deps });
+  assert.strictEqual(r3.action, 'shared-dead');
+  assert.strictEqual(fs.readFileSync(cfg.vaultFile, 'utf8'), before2, 'vault unchanged');
+  ok('shared login: unknown owner -> nothing written, retried later; capture/use refuse before writing; a 401 writes nothing');
+});
+
+test('shared login: a /login of the same account in the terminal is a renewal; the slot\'s login end moves 30 days on', async () => {
+  resetState();
+  slReset();
+  const now = Date.now();
+  slVault(now);
+  const live = slBlob(SL.ofAT2, SL.ofRT2, now + 8 * H, UU_OF, now + 32 * 24 * H);
+  const w = slWorld(now, { live, owners: { [SL.ofAT2]: [UU_OF, 'office@example.com'] } });
+  const r = await sharedLogin.reconcile({ now, deps: w.deps });
+  assert.strictEqual(r.action, 'renewed');
+  const of = vault.getAccount(vault.load(), 'office');
+  assert.strictEqual(creds.tokenMeta(of.credentials).refreshTokenExpiresAt, now + 32 * 24 * H, 'expiry in the slot extended');
+  const ev = slState().lastEvent;
+  assert.deepStrictEqual([ev.action, ev.loginEndBefore, ev.loginEndAfter, ev.to.slot], ['renewed', now + 2 * 24 * H, now + 32 * 24 * H, 'office']);
+  assert.strictEqual(w.calls.log.filter((l) => /^shared-login: renewed/.test(l)).length, 1);
+  ok('shared login: same account, login end 30 days later -> renewed, slot extended, event recorded');
+});
+
+test('panel: the "shared Keychain belongs to another account" text cannot persist: gone after reconcile, and an unknown says when it is tried again', async () => {
+  resetState();
+  slReset();
+  const now = Date.now();
+  writeVault(now); // activeId charediblog (UUID_A)
+  const liveGm = blob(TOKENS.gmAT, TOKENS.gmRT, now + 4 * H, UUID_B);
+  const world = makeWorld(now, { keychain: { [SVC.shared]: liveGm } });
+  const shRow = (data) => data.accounts.flatMap((a) => a.logins).find((l) => l.id === 'shared');
+  const d0 = await accounts.collect({ now, deps: world.deps });
+  assert(!/שייך לחשבון אחר/.test(String(shRow(d0).stateReason)), 'the old text is gone: ' + shRow(d0).stateReason);
+  assert.strictEqual(shRow(d0).label, 'shared', 'the shared home is named shared, not by a vault slot');
+  // the reconcile could not decide: say exactly that, and when it is tried again
+  const wu = slWorld(now, { live: liveGm });
+  assert.strictEqual((await sharedLogin.reconcile({ now, deps: wu.deps })).action, 'unknown');
+  const d1 = await accounts.collect({ now, deps: world.deps });
+  assert(/עוד לא נקבע של מי הכניסה/.test(shRow(d1).stateReason) && /ניסיון נוסף ב-/.test(shRow(d1).stateReason), shRow(d1).stateReason);
+  // the reconcile decides: the blob goes to gmail-max, which becomes active; no mismatch text at all
+  const wk = slWorld(now, { live: liveGm, owners: { [TOKENS.gmAT]: [UUID_B, 'gmail@example.com'] } });
+  assert.strictEqual((await sharedLogin.reconcile({ now, deps: wk.deps })).action, 'followed-outside-login');
+  const d2 = await accounts.collect({ now, deps: world.deps });
+  assert.strictEqual(shRow(d2).stateReason, null, 'nothing to say after reconcile');
+  const b = d2.accounts.find((a) => a.key === UUID_B);
+  assert(b.logins.some((l) => l.id === 'shared') && b.logins.find((l) => l.id === 'vault:gmail-max').activeShared, 'the shared home is shown as the account it holds');
+  slReset();
+  ok('panel: the stale-mismatch text never renders; unknown says when it retries; after reconcile the row is the real account');
+});
+
+test('add --force over a slot marked invalid stores the live login and clears the invalid mark', async () => {
+  resetState();
+  slReset();
+  const now = Date.now();
+  slVault(now); // gmail-max is marked invalid
+  const live = slBlob(SL.gmAT2, SL.gmRT2, now + 8 * H, UU_GM, now + 30 * 24 * H);
+  const fakeCreds = { readActive: () => live, readIdentity: () => null, buildIdentity: async () => ({ emailAddress: 'gmail@example.com', accountUuid: UU_GM, source: 'token' }) };
+  const v = vault.load();
+  assert(vault.isInvalid(vault.getAccount(v, 'gmail-max')), 'fixture: invalid before');
+  await swap.addFromLive(v, 'gmail-max', { deps: { creds: fakeCreds } });
+  const a = vault.getAccount(vault.load(), 'gmail-max');
+  assert.strictEqual(a.credentials, live);
+  assert(!a.invalidSince && !a.invalidReason, 'invalid mark cleared');
+  const binSrc = fs.readFileSync(path.join(__dirname, '..', 'bin', 'claude-switch.js'), 'utf8');
+  assert(/swap\.addFromLive\(v, label\)/.test(binSrc), 'cmdAdd goes through addFromLive');
+  ok('add --force over an invalid slot: live login stored, invalid mark cleared');
+});
+
+test('panel: sessions of a home that began on another account are counted on that home\'s row', async () => {
+  resetState();
+  const now = Date.now();
+  writeVault(now);
+  const dir = path.join(home, '.claude');
+  const mk = (sid, owner) => {
+    const f = path.join(dir, 'projects', 'p1', `${sid}.jsonl`);
+    fs.writeFileSync(f, JSON.stringify({ type: 'session-owner', accountUuid: owner, organizationUuid: 'org-x', sessionId: sid }) + '\n');
+  };
+  mk('fs-1', UUID_B);
+  mk('fs-2', UUID_B);
+  mk('fs-3', UUID_A);
+  const sessions = { sessions: ['fs-1', 'fs-2', 'fs-3'].map((sid) => ({ login: { id: 'shared' }, sessionId: sid, cwd: null })) };
+  const world = makeWorld(now, { sessions });
+  const data = await accounts.collect({ now, deps: world.deps });
+  const sh = data.accounts.flatMap((a) => a.logins).find((l) => l.id === 'shared');
+  assert.deepStrictEqual(sh.foreignSessions, [{ accountUuid: UUID_B, email: 'gmail@example.com', count: 2 }]);
+  for (const sid of ['fs-1', 'fs-2', 'fs-3']) fs.rmSync(path.join(dir, 'projects', 'p1', `${sid}.jsonl`), { force: true });
+  ok('panel: a home\'s sessions owned by another account are counted with that account\'s email');
 });
 
 // --- run -----------------------------------------------------------------------------

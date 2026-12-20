@@ -247,4 +247,4 @@ function createReconciler({ getActiveIntent } = {}) {
   return { tick };
 }
 
-module.exports = { createReconciler, decide };
+module.exports = { createReconciler, decide, profileLabel, uniqueLabel, GENERATION_SLACK_MS };

@@ -48,7 +48,7 @@ const HOME_KEYS = [
 const MIN_ACCESS_LEFT_MS = 3600 * 1000;
 const SECURITY_LINE_MAX = 4000; // measured hard limit 4095 bytes per line
 // Every claude-switch command that loads and saves the whole vault.
-const WRITER_RE = /claude-switch(\.js)? (run|watch|check|use|switch|add|remove|rm|capture|usage|home)\b/;
+const WRITER_RE = /claude-switch(\.js)? (run|watch|check|use|switch|add|remove|rm|capture|usage|home|login)\b/;
 const LOCK_STALE_MS = 60 * 1000; // same lock and staleness as the panel's refreshes (src/ui/accounts.js)
 const VERIFY_TRIES = 3;
 const VERIFY_GAP_MS = 200;
@@ -134,7 +134,7 @@ function psList(withEnv) {
   return String(r.stdout);
 }
 
-const WRITER_SUBCOMMANDS = ['run', 'watch', 'check', 'use', 'switch', 'add', 'remove', 'rm', 'capture', 'usage', 'home'];
+const WRITER_SUBCOMMANDS = ['run', 'watch', 'check', 'use', 'switch', 'add', 'remove', 'rm', 'capture', 'usage', 'home', 'login'];
 // Launchers that carry the command text in their own argv but are not the writer.
 const NOT_WRITER_ARGV0 = /^(sh|bash|zsh|dash|fish|env|sudo|timeout|nohup)$/;
 const NODE_ARGV0 = /^node(\d+(\.\d+)*)?$/;
@@ -214,6 +214,9 @@ function resolveDeps(deps = {}) {
     displaceRoot: deps.displaceRoot || null,
     retiredDir: deps.retiredDir || path.join(cfg.switchHome, 'retired'),
     fault: deps.fault || (() => {}),
+    spawn: deps.spawn || null,
+    claudeBin: deps.claudeBin || null,
+    env: deps.env || process.env,
   };
   d.writerCheck = deps.writerCheck || (() => defaultWriterCheck(d));
   return d;
@@ -461,6 +464,21 @@ function describe(d, name, dir, where) {
   } catch (_) {
     hasItem = null;
   }
+  // The account is what the home's own credential says (its accountUuid, read
+  // in memory only); the identity file's email counts only when it names that
+  // same account. No credential readable: the identity file, as before.
+  let blobUuid = null;
+  try {
+    const r = hasItem === false ? null : d.keychain.read(service);
+    const o = r && r.found === true ? oauthOf(r.blob) : null;
+    blobUuid = o && typeof o.accountUuid === 'string' ? o.accountUuid : null;
+  } catch (_) {
+    blobUuid = null;
+  }
+  const fileUuid = acct && typeof acct.accountUuid === 'string' ? acct.accountUuid : null;
+  const fileEmail = acct && typeof acct.emailAddress === 'string' ? acct.emailAddress : null;
+  const accountUuid = blobUuid || fileUuid;
+  const email = !blobUuid || fileUuid === blobUuid ? fileEmail : knownEmail(blobUuid);
   const marker = name === SHARED ? null : readJson(path.join(where, MARKER));
   return {
     name,
@@ -472,10 +490,30 @@ function describe(d, name, dir, where) {
     exists: isDir(where),
     linked: name === SHARED ? true : linkedState(d, where),
     hasItem: hasItem === true ? true : hasItem === false ? false : null,
-    email: acct && typeof acct.emailAddress === 'string' ? acct.emailAddress : null,
-    accountUuid: acct && typeof acct.accountUuid === 'string' ? acct.accountUuid : null,
+    email,
+    accountUuid,
+    identityFileStale: !!(blobUuid && fileUuid && blobUuid !== fileUuid),
     managed: name === SHARED ? false : fs.existsSync(path.join(where, MARKER)),
   };
+}
+
+/**
+ * An account's email by accountUuid, from what claude-switch read from a
+ * credential: the measurement store (profile answer), else shared-login.json.
+ */
+function knownEmail(uuid) {
+  if (!uuid) return null;
+  try {
+    const dir = path.join(cfg.switchHome, 'usage');
+    const j = readJson(path.join(dir, `${uuid.replace(/[^A-Za-z0-9._-]/g, '_')}.json`));
+    if (j && j.identity && j.identity.accountUuid === uuid && j.identity.email) return j.identity.email;
+  } catch (_) {}
+  const sl = readJson(path.join(cfg.switchHome, 'shared-login.json'));
+  if (sl) {
+    if (sl.current && sl.current.accountUuid === uuid && sl.current.email) return sl.current.email;
+    for (const g of Object.values(sl.generations || {})) if (g && g.accountUuid === uuid && g.email) return g.email;
+  }
+  return null;
 }
 
 // --- sync ---------------------------------------------------------------------------------
@@ -762,6 +800,147 @@ function addLocked(vaultId, name, d) {
   return { ok: true, home: homeName, dir, service, retired: retiredFile, report, error: null, warning };
 }
 
+// --- login: renew or create a login in a home of its own ----------------------------------
+
+/** What a home's own credential says: {found, accountUuid, loginEndsAt}. In memory; no token leaves. */
+function credentialFacts(d, service) {
+  let r = null;
+  try {
+    r = d.keychain.read(service);
+  } catch (e) {
+    return { found: null, accountUuid: null, loginEndsAt: null, error: e.message };
+  }
+  if (!r || r.found !== true) return { found: r ? (r.found === false ? false : null) : null, accountUuid: null, loginEndsAt: null, error: (r && r.error) || null };
+  const o = oauthOf(r.blob) || {};
+  return {
+    found: true,
+    accountUuid: typeof o.accountUuid === 'string' ? o.accountUuid : null,
+    loginEndsAt: typeof o.refreshTokenExpiresAt === 'number' ? o.refreshTokenExpiresAt : null,
+  };
+}
+
+function heDate(ms) {
+  const x = new Date(ms);
+  return `${x.getDate()}.${x.getMonth() + 1}.${x.getFullYear()}`;
+}
+
+function defaultSpawn(bin, args, opts) {
+  const r = spawnSync(bin, args, { stdio: 'inherit', env: opts.env, cwd: opts.cwd });
+  return { status: r.status, error: r.error ? r.error.message : null };
+}
+
+/**
+ * `claude-switch login <name> [--email a] [--force]`: the owner logs in again
+ * (or for the first time) in a home of its own, which stops no running
+ * session. A missing home is prepared as `home add` prepares one (mode 700,
+ * the shared links, the marker), without a Keychain item. Then `claude auth
+ * login --claudeai --email <a>` runs in that dir (stdio inherited) and the
+ * home's account is read back from its own credential. claude-switch itself
+ * never writes the login. A dead vault slot of that account keeps its stored
+ * credential and gets `livesInHome: {home, at}`.
+ * -> {ok, line (Hebrew), error, home, email, accountUuid, loginEndsAt, matches}
+ */
+function login(name, { email, force = false, deps } = {}) {
+  const d = resolveDeps(deps);
+  const now = d.now();
+  const shared = name === SHARED;
+  if (!shared && !validName(name)) return { ok: false, error: `שם בית לא תקין: ${JSON.stringify(name)} (אותיות לטיניות, ספרות, . _ -)` };
+  const dir = shared ? sharedPath(d) : dirOf(name, { deps: d });
+  const service = d.serviceOf(shared ? null : dir);
+  const existed = isDir(dir);
+  const before = existed ? describe(d, name, shared ? null : dir, dir) : null;
+  const cur = before && before.hasItem !== false ? credentialFacts(d, service) : { found: false };
+  const curEmail = cur.found === true && before ? before.email : null;
+
+  let v = null;
+  try {
+    v = d.vault.load();
+  } catch (_) {
+    v = null;
+  }
+  const slot = v ? d.vault.getAccount(v, name) : null;
+  const expected = email || curEmail || (slot && slot.identity && slot.identity.emailAddress) || null;
+  if (!expected) return { ok: false, error: `לא ידוע בתור איזה חשבון להיכנס בבית ${name}; צריך --email <כתובת>` };
+
+  if (shared && !force) {
+    const same = curEmail && curEmail.toLowerCase() === String(expected).toLowerCase();
+    if (!same) {
+      const live = liveSessions(SHARED, { deps: d });
+      return {
+        ok: false,
+        error: `לא נכנסים בתיקייה המשותפת בתור ${expected}: היא מחזיקה עכשיו ${curEmail ? `את ${curEmail}` : 'חשבון לא ידוע'}, ו-${live.count} סשנים חיים עליה יתבקשו לבחור חשבון בהודעה הבאה שלהם. להמשיך בכל זאת: --force. בלי לעצור אף סשן: claude-switch login <שם בית חדש> --email ${expected}`,
+      };
+    }
+  }
+  const writer = d.writerCheck();
+  if (writer) return { ok: false, error: writerText(writer) };
+
+  if (!existed) {
+    try {
+      ensureDir(path.dirname(dir), 0o700);
+      fs.mkdirSync(dir, { mode: 0o700 });
+      sync(name, { deps: d });
+      fs.chmodSync(dir, 0o700);
+      writeJsonAtomic(path.join(dir, MARKER), { v: 1, createdBy: 'claude-switch login', name, service, at: now, dirExistedBefore: false });
+    } catch (e) {
+      return { ok: false, error: `הכנת התיקייה ${dir} נכשלה: ${e.message}` };
+    }
+    if (!linkedState(d, dir)) return { ok: false, error: `התיקייה ${dir} לא קושרה להגדרות המשותפות` };
+  }
+
+  const bin = d.claudeBin || require('./exec').findBinary();
+  if (!bin) return { ok: false, error: 'לא נמצא קובץ ההפעלה של claude' };
+  const env = Object.assign({}, d.env, { CLAUDE_SWITCH_ACTIVE: '1' });
+  if (shared) delete env.CLAUDE_CONFIG_DIR;
+  else env.CLAUDE_CONFIG_DIR = dir;
+  const ran = (d.spawn || defaultSpawn)(bin, ['auth', 'login', '--claudeai', '--email', String(expected)], { env, cwd: dir });
+
+  const after = describe(d, name, shared ? null : dir, dir);
+  const facts = credentialFacts(d, service);
+  const base = { home: name, dir, expected, email: after.email, accountUuid: facts.accountUuid, loginEndsAt: facts.loginEndsAt };
+  if (facts.found !== true || !facts.accountUuid) {
+    const why = ran && ran.status ? ` (claude auth login יצא בקוד ${ran.status})` : ran && ran.error ? ` (${ran.error})` : '';
+    return Object.assign(base, { ok: false, matches: null, error: `אחרי ה-login אין בבית ${name} כניסה קריאה${why}` });
+  }
+  const matches = !!(after.email && after.email.toLowerCase() === String(expected).toLowerCase());
+
+  // A dead vault slot of this account keeps its stored login; it records that the account now lives here.
+  if (v) {
+    const deadSlots = (v.accounts || []).filter((a) => a && a.identity && a.identity.accountUuid === facts.accountUuid && a.id !== (shared ? v.activeId : null) && slotDead(a, now));
+    if (deadSlots.length) {
+      const lk = takeLock(d);
+      if (lk.ok) {
+        try {
+          const v2 = d.vault.load();
+          for (const a of deadSlots) {
+            const a2 = d.vault.getAccount(v2, a.id);
+            if (a2) a2.livesInHome = { home: name, at: now };
+          }
+          d.vault.save(v2);
+        } catch (_) {
+          /* the policy finds the account in the home anyway */
+        } finally {
+          releaseLock(d);
+        }
+      }
+    }
+  }
+  d.log(`login: home "${name}" now holds ${after.email || facts.accountUuid} (expected ${expected}); login ends ${facts.loginEndsAt ? new Date(facts.loginEndsAt).toISOString() : 'unknown'}`);
+  const until = facts.loginEndsAt ? `בתוקף עד ${heDate(facts.loginEndsAt)}` : 'מועד הסיום לא ידוע';
+  const line = matches
+    ? `הכניסה של ${after.email} בבית ${name} ${until}.`
+    : `הבית ${name} מחזיק עכשיו את ${after.email || `החשבון ${facts.accountUuid}`}, לא את ${expected}; ${until}.`;
+  return Object.assign(base, { ok: true, matches, line, error: null });
+}
+
+/** A vault slot with no living login (the policy's rule, src/policy-tick.js vaultSlotDead). */
+function slotDead(a, now) {
+  if (a.invalidSince) return true;
+  const o = oauthOf(a.credentials || '');
+  if (!o || typeof o.refreshToken !== 'string' || !o.refreshToken) return true;
+  return typeof o.refreshTokenExpiresAt === 'number' && o.refreshTokenExpiresAt <= now;
+}
+
 // --- live sessions ------------------------------------------------------------------------
 
 /**
@@ -827,7 +1006,7 @@ function removeLocked(name, d) {
   if (!isDir(dir)) return { ok: false, error: `אין בית בשם ${name}` };
   const markerFile = path.join(dir, MARKER);
   const marker = readJson(markerFile);
-  if (!marker || marker.createdBy !== 'claude-switch home add') return { ok: false, error: `הבית ${name} לא נוצר על ידי claude-switch home add (אין ${MARKER}); לא נוגעים בו` };
+  if (!marker || (marker.createdBy !== 'claude-switch home add' && marker.createdBy !== 'claude-switch login')) return { ok: false, error: `הבית ${name} לא נוצר על ידי claude-switch (אין ${MARKER}); לא נוגעים בו` };
   if (marker.removedAt) return { ok: false, error: `הבית ${name} כבר הוחזר לכספת` };
 
   const live = liveSessions(name, { deps: d, withEnv: true });
@@ -946,6 +1125,8 @@ module.exports = {
   add,
   remove,
   liveSessions,
+  login,
+  credentialFacts,
   // exported for tests and the CLI
   WRITER_RE,
   WRITER_SUBCOMMANDS,
