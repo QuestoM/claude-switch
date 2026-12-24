@@ -852,6 +852,33 @@ test('a measure that never resolves does not stop the route being written within
   cleanState();
 });
 
+test('a feed that times out is not called twice: the native reads run and the tick decides', async () => {
+  cleanState();
+  const w = storeWorld(NOW);
+  const run = async (feedMs) => {
+    const given = [];
+    w.deps.feedBudgetMs = 100;
+    w.deps.cofounder = {
+      available: () => true,
+      call: async (cmd, args, o) => {
+        given.push(o.timeoutMs);
+        await new Promise((r) => setTimeout(r, Math.min(feedMs, o.timeoutMs)));
+        return { ok: false, error: 'feed failed' };
+      },
+    };
+    const r = await tickMod.tick({ now: NOW, deps: { accountsDeps: w.deps, home: w.h, config: {}, vaultSnapshot: { accounts: [], activeId: null }, liveHomes: new Set(), log: () => {}, policyLog: () => {} } });
+    return { r, given };
+  };
+  const slow = await run(1e6);
+  assert.deepStrictEqual(slow.given, [100], 'the budget is spent: no second call');
+  assert.strictEqual(slow.r.gathered, true);
+  assert.strictEqual(slow.r.route.main.home, 'shared', 'decided from the native reads');
+  const fast = await run(0);
+  assert.strictEqual(fast.given.length, 2, 'a fast failure is tried once more');
+  assert(fast.given[1] <= 100, 'inside the same budget');
+  cleanState();
+});
+
 test('a collect that never resolves leaves route.json as it was and says so', async () => {
   cleanState();
   fs.mkdirSync(stateDir, { recursive: true });
@@ -1314,7 +1341,7 @@ test('the policy plist: node, bin, policy tick; every 300 s and at load; no Keep
   assert(/<array>\s*<string>\/opt\/homebrew\/bin\/node<\/string>\s*<string>\/repo\/bin\/claude-switch.js<\/string>\s*<string>policy<\/string>\s*<string>tick<\/string>\s*<\/array>/.test(x));
   assert(/<key>StartInterval<\/key>\s*<integer>300<\/integer>/.test(x));
   assert(/<key>RunAtLoad<\/key>\s*<true\/>/.test(x));
-  assert(/<key>ProcessType<\/key>\s*<string>Standard<\/string>/.test(x), 'Standard, not Background (throttled under load)');
+  assert(/<key>ProcessType<\/key>\s*<string>Interactive<\/string>/.test(x), 'Interactive: Standard and Background starve under load');
   assert(!x.includes('Background'));
   assert(/<key>StandardOutPath<\/key>\s*<string>\/s\/policy.log<\/string>/.test(x));
   assert(/<key>StandardErrorPath<\/key>\s*<string>\/s\/policy.log<\/string>/.test(x));

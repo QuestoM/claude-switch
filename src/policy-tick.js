@@ -676,8 +676,10 @@ async function runProbe(h, { now, deps }) {
 
 // --- bounded stages and the per-tick line --------------------------------------------------
 
+// collect: above the feed's budget (10 s, +2 s to give up) plus one 10 s
+// Keychain read, so a slow feed still leaves time for the native reads.
 // probe: 155 s, so the probe's own 120 s / 150 s group kills fire first.
-const STAGE_MS = { shared: 12 * 1000, collect: 20 * 1000, measure: 30 * 1000, measureEach: 15 * 1000, alert: 22 * 1000, probe: 155 * 1000, rescue: 200 * 1000 };
+const STAGE_MS = { shared: 12 * 1000, collect: 30 * 1000, measure: 30 * 1000, measureEach: 15 * 1000, alert: 22 * 1000, probe: 155 * 1000, rescue: 200 * 1000 };
 const TICK_DEADLINE_MS = 90 * 1000;
 const POLICY_LOG_MAX = 2 * 1024 * 1024;
 const POLICY_LOG_KEEP = 500 * 1024;

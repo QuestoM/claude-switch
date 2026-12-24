@@ -144,6 +144,7 @@ function resolveDeps(deps = {}) {
     vault: deps.vault || vaultMod,
     sessions: deps.sessions || null,
     measureTimeoutMs: deps.measureTimeoutMs || 12000,
+    feedBudgetMs: deps.feedBudgetMs || 10000,
     psList: deps.psList || null,
     pidAlive: deps.pidAlive || null,
   };
@@ -558,9 +559,15 @@ async function build({ now, deps, forPolicy = false }) {
     cofAvailable = false;
   }
   if (cofAvailable) {
-    feed = await d.cofounder.call('accounts', [], { timeoutMs: 15000 });
-    // For the policy a failed feed call is tried once more before it counts.
-    if (forPolicy && (!feed || feed.ok === false || !Array.isArray(feed.logins))) feed = await d.cofounder.call('accounts', [], { timeoutMs: 15000 });
+    const t0 = Date.now();
+    const budget = forPolicy ? d.feedBudgetMs : 15000;
+    feed = await d.cofounder.call('accounts', [], { timeoutMs: budget });
+    // For the policy a feed call that failed fast is tried once more. Both
+    // calls share one budget: two full timeouts outlast the tick's collect
+    // stage, and then the native reads below never run (24.12.2026, 07:32 to
+    // 10:46: 36 ticks in a row on a loaded machine).
+    const leftMs = budget - (Date.now() - t0);
+    if (forPolicy && leftMs >= budget / 2 && (!feed || feed.ok === false || !Array.isArray(feed.logins))) feed = await d.cofounder.call('accounts', [], { timeoutMs: leftMs });
     if (!feed || feed.ok === false || !Array.isArray(feed.logins)) {
       cofError = (feed && feed.error) || 'feed returned no logins';
       feed = null;

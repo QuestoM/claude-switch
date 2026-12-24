@@ -3,8 +3,9 @@
 /**
  * The launchd user agent that runs `claude-switch policy tick` every 5 minutes
  * and at load (SPEC 12.4). Same shape as src/service.js; no KeepAlive: each
- * tick is a short process. ProcessType Standard: a Background job is
- * throttled hard on a loaded machine, and this one is a few short spawns.
+ * tick is a short process. ProcessType Interactive: a Standard job's processes
+ * run at priority 20 against a terminal's 31 (measured 24.12.2026) and starve
+ * on a loaded machine; this one is a few short spawns.
  */
 
 const fs = require('fs');
@@ -44,7 +45,7 @@ ${args}
   <key>RunAtLoad</key>
   <true/>
   <key>ProcessType</key>
-  <string>Standard</string>
+  <string>Interactive</string>
   <key>StandardOutPath</key>
   <string>${xmlEscape(log)}</string>
   <key>StandardErrorPath</key>
