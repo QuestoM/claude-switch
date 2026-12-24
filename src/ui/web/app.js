@@ -400,7 +400,7 @@
       const ratio = H.cores ? H.load[0] / H.cores : null;
       items.push(h('div', { class: 'stat', 'data-key': 'load', title: `עומס ממוצע 1/5/15 דק׳: ${H.load.map((x) => nf1.format(x)).join(' / ')}` },
         h('span', { class: 'stat-label' }, 'עומס'),
-        h('span', { class: 'stat-val seq' }, num(nf1.format(H.load[0])), h('span', { class: 'muted' }, 'מתוך'), num(H.cores), h('span', { class: 'muted' }, 'ליבות')),
+        h('span', { class: 'stat-val seq' }, num(nf0.format(H.load[0])), h('span', { class: 'muted' }, 'בתור למעבד ·'), num(H.cores), h('span', { class: 'muted' }, 'ליבות')),
         ratio == null ? null : h('div', { class: ['mini', `lv-${ratio >= 1 ? 'crit' : ratio >= 0.75 ? 'warn' : 'ok'}`], 'aria-hidden': 'true' }, h('div', { class: 'fill', style: { '--p': `${Math.min(100, ratio * 100)}%` } }))));
       const pw = { normal: 'תקין', warn: 'מוגבר', critical: 'קריטי', unknown: 'לא ידוע' }[H.memPressure] || 'לא ידוע';
       items.push(h('div', { class: 'stat', 'data-key': 'mem' },
@@ -1181,7 +1181,7 @@
       const diskUsed = H.disk ? (100 * (H.disk.totalBytes - H.disk.freeBytes)) / H.disk.totalBytes : null;
       kids.push(h('div', { class: 'tiles', 'data-key': 'tiles' },
         h('div', { class: 'tile', 'data-key': 't1' }, h('div', { class: 'tile-label' }, 'עומס (1 / 5 / 15 דק׳)'),
-          h('div', { class: 'tile-val' }, num(H.load.map((x) => nf1.format(x)).join(' / '))), h('div', { class: 'muted small' }, `${H.cores} ליבות · עומס ${nf0.format((100 * H.load[0]) / H.cores)}% מהליבות`)),
+          h('div', { class: 'tile-val' }, num(H.load.map((x) => nf1.format(x)).join(' / '))), h('div', { class: 'muted small' }, `משימות שרצות או מחכות למעבד · ${H.cores} ליבות · ${nf1.format(H.load[0] / H.cores)} לכל ליבה`)),
         h('div', { class: 'tile', 'data-key': 't2' }, h('div', { class: 'tile-label' }, 'זיכרון'),
           h('div', { class: 'tile-val' }, num(`${bytes(H.memUsedBytes)} / ${bytes(H.memTotalBytes)}`)),
           memP != null ? bar(memP, { cls: 'thin', label: `זיכרון ${pct(memP)}` }) : null,
